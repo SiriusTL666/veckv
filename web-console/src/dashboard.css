@@ -1,0 +1,206 @@
+.config-bar, .config-bar > div, .health { display: flex; align-items: center; }
+.config-bar { gap: 24px; }
+.config-bar > div { gap: 8px; color: var(--secondary); font-size: 13px; }
+.health { font-size: 13px; line-height: 20px; gap: 8px; }
+.metrics, .dashboard-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--gap); }
+.metrics { margin-bottom: var(--gap); }
+.metric { height: var(--metric); padding: var(--pad); display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; }
+.metric:hover { background: var(--raised); }
+.reading { display: grid; gap: 8px; }
+.metric-name { color: var(--secondary); font-size: 13px; line-height: 20px; white-space: nowrap; }
+.reading strong { display: flex; align-items: baseline; gap: 8px; font-size: 32px; letter-spacing: -.04em; font-weight: 550; line-height: 1.1; white-space: nowrap; }
+.reading small { font-size: 14px; color: var(--muted); letter-spacing: 0; font-weight: 450; }
+.metric:first-child small { font-size: 18px; }
+.dashboard-grid {
+  --available: calc(100dvh - var(--bar) - var(--heading) - var(--metric) - var(--gap) - var(--outer));
+  min-height: clamp(516px, var(--available), 800px);
+  row-gap: 0;
+}
+.dashboard-grid > section { grid-column: span 3; }
+.topology { min-width: 0; display: flex; flex-direction: column; }
+.legend, .legend > span { display: flex; align-items: center; }
+.legend { gap: 16px; color: var(--muted); font-size: 12px; }
+.legend > span { gap: 8px; }
+.diagram {
+  --col: var(--pad);
+  flex: 1; display: flex; flex-direction: column; justify-content: center; min-width: 0;
+  padding: 8px var(--pad) var(--pad);
+}
+.expanded { display: flex; min-height: min(70vh, 720px); }
+.expanded .diagram { padding: 0; }
+.raft-row, .shard-row { display: grid; gap: var(--col); grid-template-columns: repeat(3, minmax(0,1fr)); }
+.shard-row { grid-template-columns: repeat(2, minmax(0,1fr)); }
+.links { width: calc(100% + var(--col)); margin-inline: calc(var(--col) / -2); min-height: 40px; height: 0; flex: 1 1 0px; overflow: visible; }
+.links path { stroke: #565656; stroke-width: 1.5; fill: none; }
+.links .pulse { stroke: var(--accent); stroke-linecap: round; stroke-dasharray: 8 360; animation: flow 6s linear infinite; }
+@keyframes flow { to { stroke-dashoffset: -368; } }
+.links circle { fill: var(--muted); }
+.links.lower { transform: scaleY(-1); }
+.links.lower .pulse { animation-direction: reverse; }
+.links .disconnected path { stroke: var(--danger); stroke-dasharray: 4 4; }
+.links .disconnected .pulse { display: none; }
+.links .disconnected circle { fill: var(--danger); }
+.machine { display: flex; align-items: center; position: relative; min-width: 0; text-align: left; }
+.raft-node, .shard, .gateway { background: var(--raised); border-radius: 14px; }
+.machine:hover { background: var(--bg); }
+.raft-node { padding: var(--pad); gap: var(--pad); min-height: clamp(80px, 10vh, 112px); }
+.raft-icon { color: var(--muted); }
+.raft-info { flex: 1; display: grid; gap: 8px; min-width: 0; }
+.node-title, .raft-stats { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.node-title b { font-size: 15px; font-weight: 550; }
+.node-title .led { margin-left: auto; }
+.role, .node-flag { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; line-height: 16px; color: var(--muted); }
+.elected .role, .elected .raft-icon { color: var(--accent); }
+.raft-stats { gap: 16px; font-size: 12px; line-height: 16px; color: var(--muted); }
+.raft-stats strong { color: var(--secondary); font-weight: 500; }
+.gateway-row { display: flex; align-items: center; justify-content: center; position: relative; }
+.gateway { gap: 8px; height: 48px; min-width: 216px; justify-content: center; padding-inline: var(--pad); }
+.gateway svg, .gateway > span:not(.led) { color: var(--muted); }
+.gateway b { font-size: 15px; }
+.gateway > span:not(.led) { font-size: 13px; }
+.gateway .led { margin-left: 8px; }
+.shard { padding-inline: var(--pad); }
+.shard-head, .shard-stat { display: flex; align-items: center; }
+.shard-head { min-height: clamp(48px, 6vh, 64px); justify-content: space-between; gap: 8px; }
+.shard-head h3 svg { color: var(--secondary); }
+.shard-stat { font-size: 12px; color: var(--muted); gap: 8px; white-space: nowrap; }
+.shard-stat b { color: var(--ink); font-weight: 500; }
+.shard-stat i { height: 12px; border-left: 1px solid var(--line); }
+.worker-row { display: grid; grid-template-columns: 20% repeat(2, minmax(0,1fr)); align-items: center; gap: 8px; min-height: clamp(72px, 8.5vh, 100px); border-top: 1px solid var(--line); }
+.pool { display: flex; align-items: center; gap: 8px; color: var(--secondary); font-size: 13px; }
+.pool svg { color: var(--muted); }
+.worker { flex-direction: column; align-items: flex-start; justify-content: center; border-radius: 8px; padding: 8px; }
+.worker b { font-weight: 500; font-size: 13px; }
+.worker .tag { display: grid; place-items: center; height: 20px; min-width: 20px; font-size: 11px; border-radius: 6px; color: var(--muted); margin-left: auto; }
+.worker .tag.primary-role { background: var(--surface); color: var(--secondary); }
+.seq { font-size: 12px; color: var(--muted); padding-left: 16px; line-height: 20px; }
+.machine.offline b, .offline .seq, .offline .node-flag, .offline.gateway span { color: var(--danger); }
+.delayed .seq, .delayed .node-flag, .delayed.gateway span { color: var(--warn); }
+.side-panels { display: flex; flex-direction: column; min-width: 0; border-left: 1px solid var(--line); }
+.drills { padding-bottom: var(--pad); border-bottom: 1px solid var(--line); }
+.drill-content { padding-inline: var(--pad); }
+.drill { display: flex; align-items: center; gap: 8px; min-height: clamp(56px, 7vh, 80px); }
+.drill > svg { color: var(--muted); }
+.drill strong { font-size: 13px; line-height: 20px; font-weight: 500; }
+.drill p { color: var(--muted); font-size: 12px; line-height: 20px; }
+.restore { width: 100%; height: 36px; margin-top: 8px; font-size: 13px; }
+.restore:disabled { opacity: 1; color: var(--muted); }
+.timeline { display: flex; flex-direction: column; flex: 1; min-height: 196px; }
+.timeline-body { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.timeline-body .events { position: absolute; inset: 0; padding: 8px var(--pad); }
+.events { display: flex; flex-direction: column; row-gap: var(--pad); }
+.timeline-body .entry p, .timeline-body .entry strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.events li { position: relative; display: flex; align-items: flex-start; gap: 8px; }
+.events li:not(:last-child)::before { content: ''; width: 1px; background: var(--line); top: 16px; left: 3px; bottom: calc(0px - var(--pad) + 8px); position: absolute; }
+.marker { margin-top: 8px; color: var(--muted); }
+.events li:first-child .marker { color: var(--accent); }
+.events li.bad .marker { color: var(--danger); }
+.events li.warn .marker { color: var(--warn); }
+.entry { flex: 1; min-width: 0; }
+.entry > div { display: flex; height: 20px; align-items: center; justify-content: space-between; gap: 8px; }
+.entry strong { color: var(--ink); font-size: 13px; line-height: 20px; font-weight: 500; }
+.entry p { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; line-height: 20px; }
+.entry time { flex-shrink: 0; color: var(--muted); font-size: 12px; }
+@media (min-width: 1500px) {
+  .worker b, .shard-head h3, .drill strong, .entry strong { font-size: 15px; }
+  .node-title b { font-size: 16px; }
+  .raft-stats, .role, .seq, .drill p, .entry p, .shard-stat { font-size: 13px; }
+  .reading strong { font-size: 36px; }
+}
+@media (max-width: 1360px) {
+  .drill > svg { display: none; }
+  .raft-node { gap: 8px; }
+  .worker { padding-inline: 0; }
+}
+@media (min-width: 1080px) and (max-width: 1199px) {
+  .raft-icon, .pool svg { display: none; }
+  .worker-row { grid-template-columns: 48px repeat(2, minmax(0,1fr)); }
+  .drill strong, .worker b { font-size: 12px; }
+  .drill .kill svg { display: none; }
+  .reading strong { font-size: 28px; }
+  .config-bar { gap: 16px; }
+}
+@media (min-width: 1080px) and (max-height: 840px) {
+  .dashboard-grid { min-height: max(480px, var(--available)); }
+  .worker-row { min-height: 64px; }
+  .drill { min-height: 52px; }
+  .timeline { min-height: 178px; }
+  .events { row-gap: 8px; }
+  .reading strong { font-size: 28px; }
+  .raft-node { min-height: 76px; }
+}
+@media (min-width: 1080px) and (max-height: 749px) {
+  .dashboard-grid { min-height: max(436px, var(--available)); }
+  .timeline { min-height: 148px; }
+  .drill { min-height: 48px; }
+  .shard-head { min-height: 40px; }
+  .links { min-height: 32px; }
+  .raft-node { padding-block: 8px; min-height: 64px; }
+  .gateway { height: 40px; }
+  .worker-row { min-height: 56px; }
+  .metric { padding-block: 8px; }
+}
+@media (max-width: 1079px) {
+  .dashboard-grid { grid-template-columns: 1fr; }
+  .dashboard-grid > section { grid-column: auto; }
+  .side-panels { display: grid; grid-template-columns: 1fr 1fr; border: 0; border-top: 1px solid var(--line); }
+  .drills { border: 0; border-right: 1px solid var(--line); }
+  .diagram { min-height: 440px; }
+  .reading strong { font-size: 26px; }
+  .u400 .spark { width: 42%; }
+  .raft-icon { display: none; }
+  .pool { flex-direction: column; gap: 4px; }
+  .worker-row { grid-template-columns: 48px repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .config-bar { gap: 16px; }
+  .shard-row { grid-template-columns: 1fr; }
+  .links.lower { display: none; }
+  .gateway-row { margin-bottom: 24px; }
+  .gateway-row::after { content: ''; position: absolute; left: 50%; top: 100%; height: 24px; border-left: 1px solid #565656; }
+  .worker { padding-inline: 8px; }
+  .raft-node { padding-inline: 8px; }
+  .shard-head { min-height: 40px; }
+  .raft-stats { gap: 8px; font-size: 11px; }
+}
+@media (max-width: 700px) {
+  .side-panels { grid-template-columns: 1fr; }
+  .drills { border: 0; border-bottom: 1px solid var(--line); }
+  .drill > svg { display: block; }
+  .timeline { min-height: 264px; }
+  .config-bar { justify-content: space-between; width: 100%; }
+  .config-bar > div { flex-direction: column; align-items: flex-start; flex: 1; font-size: 12px; }
+  .config-bar .segments { width: 100%; }
+  .metric { flex-direction: column; align-items: flex-start; height: 112px; padding: 8px 16px; }
+  .metric-name { font-size: 12px; }
+  .reading { gap: 8px; }
+  .reading strong { font-size: 24px; }
+  .reading small, .metric:first-child small { font-size: 13px; }
+  .u400 .spark { width: 100%; }
+  .diagram { --col: 8px; padding-inline: 8px; }
+  .raft-node { padding: 8px; text-align: center; }
+  .node-title { flex-direction: column; gap: 8px; }
+  .node-title b { font-size: 13px; }
+  .node-title .led { position: absolute; top: 8px; right: 8px; }
+  .role, .node-flag { font-size: 10px; }
+  .raft-stats { flex-direction: column; gap: 0; font-size: 10px; }
+  .shard { padding-inline: 8px; }
+  .worker-row { grid-template-columns: 32px repeat(2, minmax(0, 1fr)); min-height: 64px; }
+  .worker { padding-inline: 0; }
+  .worker b { font-size: 12px; }
+  .worker .tag { font-size: 10px; min-width: 16px; height: 16px; }
+  .seq { font-size: 11px; }
+  .legend { font-size: 11px; gap: 8px; }
+  .legend > span { gap: 4px; }
+  .shard-head h3 { font-size: 13px; }
+  .shard-stat, .shard-stat b, .pool { font-size: 11px; }
+}
+@media (max-width: 374px) {
+  .worker b { font-size: 10px; }
+  .node-title .led { position: static; }
+  .shard-stat { font-size: 10px; }
+  .drill > svg { display: none; }
+  .topology h2 svg { display: none; }
+  .worker > span:first-child { gap: 4px; }
+}
