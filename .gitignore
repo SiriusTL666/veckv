@@ -1,0 +1,40 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Go
+/bin/
+*.exe
+*.out
+*.test
+coverage.out
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Node / Web
+web-console/node_modules/
+web-console/dist/
+web-console/.vite/
+
+# Runtime data & local artifacts
+data/
+*.db
+*.wal
+*.log
+bench-chaos/results/*.png
+bench-chaos/results/*.json
+!bench-chaos/results/.gitkeep
+
+# Env
+.env
+.env.local

@@ -1,0 +1,149 @@
+syntax = "proto3";
+
+package veckv.kv;
+
+option go_package = "veckv/gen/go/kvpb;kvpb";
+
+enum ReplicationMode {
+  REPL_SYNC = 0;
+  REPL_ASYNC = 1;
+}
+
+enum ReadMode {
+  READ_STRONG = 0;
+  READ_EVENTUAL = 1;
+}
+
+message Document {
+  string doc_id = 1;
+  string text = 2;
+  string metadata_json = 3;    // JSON object string, e.g. {"author":"Alice","year":2026}
+  int64 updated_at_ms = 4;
+  uint64 seq = 5;
+}
+
+message PutRequest {
+  string doc_id = 1;
+  string text = 2;
+  string metadata_json = 3;
+  ReplicationMode replication_mode = 4;
+}
+
+message PutResponse {
+  bool ok = 1;
+  uint64 seq = 2;
+  bool replicated = 3;
+  string node_id = 4;
+  string error = 5;
+}
+
+message GetRequest {
+  string doc_id = 1;
+  ReadMode read_mode = 2;
+}
+
+message GetResponse {
+  bool found = 1;
+  Document doc = 2;
+  string node_id = 3;
+  string error = 4;
+}
+
+message DeleteRequest {
+  string doc_id = 1;
+  ReplicationMode replication_mode = 2;
+}
+
+message DeleteResponse {
+  bool ok = 1;
+  uint64 seq = 2;
+  bool replicated = 3;
+  string node_id = 4;
+  string error = 5;
+}
+
+message BatchGetRequest {
+  repeated string doc_ids = 1;
+}
+
+message BatchGetResponse {
+  repeated Document docs = 1;
+  string node_id = 2;
+}
+
+message FilterCondition {
+  string field = 1;
+  string op = 2;               // "eq", "ne", "gt", "gte", "lt", "lte", "contains"
+  string value = 3;
+}
+
+message FilterRequest {
+  repeated FilterCondition conditions = 1;
+}
+
+message FilterResponse {
+  repeated string doc_ids = 1;
+  string node_id = 2;
+  string shard_id = 3;
+}
+
+message KVWalEntry {
+  uint64 seq = 1;
+  string op = 2;               // "PUT" or "DELETE"
+  Document doc = 3;
+}
+
+message ReplicateEntriesRequest {
+  string primary_id = 1;
+  repeated KVWalEntry entries = 2;
+}
+
+message ReplicateEntriesResponse {
+  bool ok = 1;
+  uint64 applied_seq = 2;
+  string error = 3;
+}
+
+message SyncFromSeqRequest {
+  string requester_id = 1;
+  uint64 from_seq = 2;         // Return all WAL entries with seq > from_seq
+}
+
+message SyncFromSeqResponse {
+  repeated KVWalEntry entries = 1;
+  uint64 latest_seq = 2;
+}
+
+message KVStatsRequest {}
+
+message KVStatsResponse {
+  string node_id = 1;
+  string shard_id = 2;
+  string role = 3;             // "PRIMARY" or "REPLICA"
+  uint64 doc_count = 4;
+  uint64 last_seq = 5;
+  ReplicationMode replication_mode = 6;
+}
+
+message SetKVConfigRequest {
+  ReplicationMode replication_mode = 1;
+  string new_role = 2;         // Optional: "PRIMARY" or "REPLICA"
+  string new_peer_addr = 3;    // Optional: updated peer address
+}
+
+message SetKVConfigResponse {
+  bool ok = 1;
+  string error = 2;
+}
+
+service KVService {
+  rpc Put(PutRequest) returns (PutResponse);
+  rpc Get(GetRequest) returns (GetResponse);
+  rpc Delete(DeleteRequest) returns (DeleteResponse);
+  rpc BatchGet(BatchGetRequest) returns (BatchGetResponse);
+  rpc FilterByMetadata(FilterRequest) returns (FilterResponse);
+  rpc ReplicateEntries(ReplicateEntriesRequest) returns (ReplicateEntriesResponse);
+  rpc SyncFromSeq(SyncFromSeqRequest) returns (SyncFromSeqResponse);
+  rpc GetStats(KVStatsRequest) returns (KVStatsResponse);
+  rpc SetConfig(SetKVConfigRequest) returns (SetKVConfigResponse);
+}

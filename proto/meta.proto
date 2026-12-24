@@ -1,0 +1,198 @@
+syntax = "proto3";
+
+package veckv.meta;
+
+option go_package = "veckv/gen/go/metapb;metapb";
+
+enum ServiceType {
+  SERVICE_UNKNOWN = 0;
+  SERVICE_KV = 1;
+  SERVICE_VECTOR = 2;
+}
+
+enum NodeRole {
+  ROLE_UNKNOWN = 0;
+  ROLE_PRIMARY = 1;
+  ROLE_REPLICA = 2;
+}
+
+enum RaftRole {
+  RAFT_FOLLOWER = 0;
+  RAFT_CANDIDATE = 1;
+  RAFT_LEADER = 2;
+}
+
+message NodeInfo {
+  string node_id = 1;
+  ServiceType service_type = 2;
+  string shard_id = 3;         // e.g. "shard-1", "shard-2"
+  NodeRole role = 4;           // PRIMARY or REPLICA
+  string grpc_addr = 5;        // e.g. "kv-s1-p:6000"
+  string http_addr = 6;        // e.g. "kv-s1-p:6100"
+  bool alive = 7;
+  uint64 last_seq = 8;
+  uint64 item_count = 9;
+  int64 last_heartbeat_ms = 10;
+}
+
+message ShardRoute {
+  string shard_id = 1;
+  repeated NodeInfo kv_nodes = 2;
+  repeated NodeInfo vector_nodes = 3;
+}
+
+message RegisterNodeRequest {
+  NodeInfo node = 1;
+  int32 ttl_sec = 2;           // Lease TTL in seconds (default 5)
+}
+
+message RegisterNodeResponse {
+  bool ok = 1;
+  string lease_id = 2;
+  string leader_id = 3;
+  string leader_addr = 4;      // Redirect hint if sent to follower
+  uint64 term = 5;
+  string error = 6;
+}
+
+message HeartbeatRequest {
+  string node_id = 1;
+  string lease_id = 2;
+  uint64 last_seq = 3;
+  uint64 item_count = 4;
+}
+
+message HeartbeatResponse {
+  bool ok = 1;
+  string leader_id = 2;
+  string leader_addr = 3;
+  uint64 term = 4;
+  NodeRole assigned_role = 5;  // Allows control plane to promote REPLICA -> PRIMARY
+  string peer_addr = 6;        // Current active peer address in same shard
+  string error = 7;
+}
+
+message GetTopologyRequest {}
+
+message GetTopologyResponse {
+  uint64 version = 1;
+  string leader_id = 2;
+  uint64 term = 3;
+  repeated ShardRoute shards = 4;
+  repeated NodeInfo all_nodes = 5;
+}
+
+message MetaPutRequest {
+  string key = 1;
+  bytes value = 2;
+}
+
+message MetaPutResponse {
+  bool ok = 1;
+  string leader_id = 2;
+  string leader_addr = 3;
+  uint64 term = 4;
+  string error = 5;
+}
+
+message MetaGetRequest {
+  string key = 1;
+}
+
+message MetaGetResponse {
+  bool found = 1;
+  bytes value = 2;
+  string leader_id = 3;
+  uint64 term = 4;
+}
+
+message MetaDeleteRequest {
+  string key = 1;
+}
+
+message MetaDeleteResponse {
+  bool ok = 1;
+  string leader_id = 2;
+  string leader_addr = 3;
+  uint64 term = 4;
+  string error = 5;
+}
+
+message GetRaftStatusRequest {}
+
+message RaftStatusResponse {
+  string node_id = 1;
+  RaftRole role = 2;
+  uint64 term = 3;
+  string leader_id = 4;
+  string leader_addr = 5;
+  uint64 commit_index = 6;
+  uint64 last_applied = 7;
+  uint64 log_length = 8;
+  int32 peers_alive = 9;
+}
+
+// Public control-plane service consumed by gateway, kv-shard, and vector-shard
+service MetaService {
+  rpc RegisterNode(RegisterNodeRequest) returns (RegisterNodeResponse);
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  rpc GetClusterTopology(GetTopologyRequest) returns (GetTopologyResponse);
+  rpc MetaPut(MetaPutRequest) returns (MetaPutResponse);
+  rpc MetaGet(MetaGetRequest) returns (MetaGetResponse);
+  rpc MetaDelete(MetaDeleteRequest) returns (MetaDeleteResponse);
+  rpc GetRaftStatus(GetRaftStatusRequest) returns (RaftStatusResponse);
+}
+
+// Internal Raft consensus RPCs used between meta-1, meta-2, meta-3
+message RaftLogEntry {
+  uint64 index = 1;
+  uint64 term = 2;
+  bytes command = 3;
+}
+
+message RequestVoteRequest {
+  uint64 term = 1;
+  string candidate_id = 2;
+  uint64 last_log_index = 3;
+  uint64 last_log_term = 4;
+}
+
+message RequestVoteResponse {
+  uint64 term = 1;
+  bool vote_granted = 2;
+}
+
+message AppendEntriesRequest {
+  uint64 term = 1;
+  string leader_id = 2;
+  string leader_addr = 3;
+  uint64 prev_log_index = 4;
+  uint64 prev_log_term = 5;
+  repeated RaftLogEntry entries = 6;
+  uint64 leader_commit = 7;
+}
+
+message AppendEntriesResponse {
+  uint64 term = 1;
+  bool success = 2;
+  uint64 conflict_index = 3;
+  uint64 conflict_term = 4;
+}
+
+message InstallSnapshotRequest {
+  uint64 term = 1;
+  string leader_id = 2;
+  uint64 last_included_index = 3;
+  uint64 last_included_term = 4;
+  bytes data = 5;
+}
+
+message InstallSnapshotResponse {
+  uint64 term = 1;
+}
+
+service RaftInternalService {
+  rpc RequestVote(RequestVoteRequest) returns (RequestVoteResponse);
+  rpc AppendEntries(AppendEntriesRequest) returns (AppendEntriesResponse);
+  rpc InstallSnapshot(InstallSnapshotRequest) returns (InstallSnapshotResponse);
+}

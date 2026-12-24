@@ -1,0 +1,144 @@
+syntax = "proto3";
+
+package veckv.vector;
+
+option go_package = "veckv/gen/go/vectorpb;vectorpb";
+
+enum IndexType {
+  INDEX_HNSW = 0;
+  INDEX_FLAT = 1;
+}
+
+enum ReplicationMode {
+  REPL_SYNC = 0;
+  REPL_ASYNC = 1;
+}
+
+message VectorData {
+  repeated float values = 1;
+}
+
+// Stateless local ONNX embedding service (shared by gateway to save RAM)
+message EmbedRequest {
+  repeated string texts = 1;
+}
+
+message EmbedResponse {
+  int32 dim = 1;
+  repeated VectorData embeddings = 2;
+  float latency_ms = 3;
+}
+
+service EmbedderService {
+  rpc Embed(EmbedRequest) returns (EmbedResponse);
+}
+
+// Sharded vector storage & ANN search service
+message UpsertVectorRequest {
+  string doc_id = 1;
+  repeated float vector = 2;
+  ReplicationMode replication_mode = 3;
+}
+
+message UpsertVectorResponse {
+  bool ok = 1;
+  uint64 seq = 2;
+  bool replicated = 3;
+  string node_id = 4;
+  string error = 5;
+}
+
+message DeleteVectorRequest {
+  string doc_id = 1;
+  ReplicationMode replication_mode = 2;
+}
+
+message DeleteVectorResponse {
+  bool ok = 1;
+  uint64 seq = 2;
+  bool replicated = 3;
+  string node_id = 4;
+  string error = 5;
+}
+
+message SearchTopKRequest {
+  repeated float query_vector = 1;
+  int32 top_k = 2;
+  repeated string candidate_doc_ids = 3;  // Optional pre-filter whitelist from KV-Shard
+  IndexType index_type = 4;
+}
+
+message SearchHit {
+  string doc_id = 1;
+  float score = 2;                        // Cosine similarity in [-1, 1]
+}
+
+message SearchTopKResponse {
+  repeated SearchHit hits = 1;
+  string node_id = 2;
+  string shard_id = 3;
+  float latency_ms = 4;
+}
+
+message VectorWalEntry {
+  uint64 seq = 1;
+  string op = 2;                          // "UPSERT" or "DELETE"
+  string doc_id = 3;
+  repeated float vector = 4;
+}
+
+message ReplicateVectorsRequest {
+  string primary_id = 1;
+  repeated VectorWalEntry entries = 2;
+}
+
+message ReplicateVectorsResponse {
+  bool ok = 1;
+  uint64 applied_seq = 2;
+  string error = 3;
+}
+
+message SyncVectorsRequest {
+  string requester_id = 1;
+  uint64 from_seq = 2;                    // Return all WAL entries with seq > from_seq
+}
+
+message SyncVectorsResponse {
+  repeated VectorWalEntry entries = 1;
+  uint64 latest_seq = 2;
+}
+
+message VectorStatsRequest {}
+
+message VectorStatsResponse {
+  string node_id = 1;
+  string shard_id = 2;
+  string role = 3;
+  uint64 vector_count = 4;
+  int32 dim = 5;
+  uint64 last_seq = 6;
+  IndexType index_type = 7;
+  ReplicationMode replication_mode = 8;
+}
+
+message SetVectorConfigRequest {
+  IndexType index_type = 1;
+  ReplicationMode replication_mode = 2;
+  string new_role = 3;
+  string new_peer_addr = 4;
+}
+
+message SetVectorConfigResponse {
+  bool ok = 1;
+  string error = 2;
+}
+
+service VectorService {
+  rpc UpsertVector(UpsertVectorRequest) returns (UpsertVectorResponse);
+  rpc DeleteVector(DeleteVectorRequest) returns (DeleteVectorResponse);
+  rpc SearchTopK(SearchTopKRequest) returns (SearchTopKResponse);
+  rpc ReplicateVectors(ReplicateVectorsRequest) returns (ReplicateVectorsResponse);
+  rpc SyncFromSeq(SyncVectorsRequest) returns (SyncVectorsResponse);
+  rpc GetStats(VectorStatsRequest) returns (VectorStatsResponse);
+  rpc SetConfig(SetVectorConfigRequest) returns (SetVectorConfigResponse);
+}

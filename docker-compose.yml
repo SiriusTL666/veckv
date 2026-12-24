@@ -1,0 +1,358 @@
+name: veckv
+
+networks:
+  veckv-net:
+    driver: bridge
+
+services:
+  # ==================== 1. Control Plane: 3-Node Self-Implemented Raft-KV ====================
+  meta-1:
+    container_name: veckv-meta-1
+    build:
+      context: .
+      dockerfile: services/meta-raft/Dockerfile
+    environment:
+      - NODE_ID=meta-1
+      - GRPC_ADDR=0.0.0.0:5000
+      - ADVERTISE_ADDR=meta-1:5000
+      - HTTP_ADDR=0.0.0.0:5100
+      - PEERS=meta-1=meta-1:5000,meta-2=meta-2:5000,meta-3=meta-3:5000
+      - DATA_DIR=/data
+    ports:
+      - "5001:5000"
+      - "5101:5100"
+    volumes:
+      - meta1_data:/data
+    networks: [veckv-net]
+    cap_add: [NET_ADMIN]
+
+  meta-2:
+    container_name: veckv-meta-2
+    build:
+      context: .
+      dockerfile: services/meta-raft/Dockerfile
+    environment:
+      - NODE_ID=meta-2
+      - GRPC_ADDR=0.0.0.0:5000
+      - ADVERTISE_ADDR=meta-2:5000
+      - HTTP_ADDR=0.0.0.0:5100
+      - PEERS=meta-1=meta-1:5000,meta-2=meta-2:5000,meta-3=meta-3:5000
+      - DATA_DIR=/data
+    ports:
+      - "5002:5000"
+      - "5102:5100"
+    volumes:
+      - meta2_data:/data
+    networks: [veckv-net]
+    cap_add: [NET_ADMIN]
+
+  meta-3:
+    container_name: veckv-meta-3
+    build:
+      context: .
+      dockerfile: services/meta-raft/Dockerfile
+    environment:
+      - NODE_ID=meta-3
+      - GRPC_ADDR=0.0.0.0:5000
+      - ADVERTISE_ADDR=meta-3:5000
+      - HTTP_ADDR=0.0.0.0:5100
+      - PEERS=meta-1=meta-1:5000,meta-2=meta-2:5000,meta-3=meta-3:5000
+      - DATA_DIR=/data
+    ports:
+      - "5003:5000"
+      - "5103:5100"
+    volumes:
+      - meta3_data:/data
+    networks: [veckv-net]
+    cap_add: [NET_ADMIN]
+
+  # ==================== 2. Distributed Gateway & Coordinator ====================
+  gateway:
+    container_name: veckv-gateway
+    build:
+      context: .
+      dockerfile: services/gateway/Dockerfile
+    environment:
+      - HTTP_ADDR=0.0.0.0:8080
+      - META_ADDRS=meta-1:5000,meta-2:5000,meta-3:5000
+      - EMBEDDER_ADDR=embedder:7200
+      - DEFAULT_REPLICATION_MODE=SYNC
+      - DEFAULT_INDEX_TYPE=HNSW
+      - VIRTUAL_NODES=64
+    ports:
+      - "8080:8080"
+    depends_on:
+      - meta-1
+      - meta-2
+      - meta-3
+      - embedder
+    networks: [veckv-net]
+
+  # ==================== 3. KV Storage Shards (2 Shards x 2 Replicas) ====================
+  kv-s1-p:
+    container_name: veckv-kv-s1-p
+    build:
+      context: .
+      dockerfile: services/kv-shard/Dockerfile
+    environment:
+      - NODE_ID=kv-s1-p
+      - SHARD_ID=shard-1
+      - ROLE=PRIMARY
+      - GRPC_ADDR=0.0.0.0:6000
+      - ADVERTISE_ADDR=kv-s1-p:6000
+      - HTTP_ADDR=0.0.0.0:6100
+      - PEER_ADDR=kv-s1-r:6000
+      - META_ADDRS=meta-1:5000,meta-2:5000,meta-3:5000
+      - REPLICATION_MODE=SYNC
+      - DATA_DIR=/data
+    ports:
+      - "6001:6000"
+      - "6101:6100"
+    volumes:
+      - kv_s1_p_data:/data
+    depends_on: [meta-1, meta-2, meta-3]
+    networks: [veckv-net]
+    cap_add: [NET_ADMIN]
+
+  kv-s1-r:
+    container_name: veckv-kv-s1-r
+    build:
+      context: .
+      dockerfile: services/kv-shard/Dockerfile
+    environment:
+      - NODE_ID=kv-s1-r
+      - SHARD_ID=shard-1
+      - ROLE=REPLICA
+      - GRPC_ADDR=0.0.0.0:6000
+      - ADVERTISE_ADDR=kv-s1-r:6000
+      - HTTP_ADDR=0.0.0.0:6100
+      - PEER_ADDR=kv-s1-p:6000
+      - META_ADDRS=meta-1:5000,meta-2:5000,meta-3:5000
+      - REPLICATION_MODE=SYNC
+      - DATA_DIR=/data
+    ports:
+      - "6002:6000"
+      - "6102:6100"
+    volumes:
+      - kv_s1_r_data:/data
+    depends_on: [meta-1, meta-2, meta-3]
+    networks: [veckv-net]
+    cap_add: [NET_ADMIN]
+
+  kv-s2-p:
+    container_name: veckv-kv-s2-p
+    build:
+      context: .
+      dockerfile: services/kv-shard/Dockerfile
+    environment:
+      - NODE_ID=kv-s2-p
+      - SHARD_ID=shard-2
+      - ROLE=PRIMARY
+      - GRPC_ADDR=0.0.0.0:6000
+      - ADVERTISE_ADDR=kv-s2-p:6000
+      - HTTP_ADDR=0.0.0.0:6100
+      - PEER_ADDR=kv-s2-r:6000
+      - META_ADDRS=meta-1:5000,meta-2:5000,meta-3:5000
+      - REPLICATION_MODE=SYNC
+      - DATA_DIR=/data
+    ports:
+      - "6003:6000"
+      - "6103:6100"
+    volumes:
+      - kv_s2_p_data:/data
+    depends_on: [meta-1, meta-2, meta-3]
+    networks: [veckv-net]
+    cap_add: [NET_ADMIN]
+
+  kv-s2-r:
+    container_name: veckv-kv-s2-r
+    build:
+      context: .
+      dockerfile: services/kv-shard/Dockerfile
+    environment:
+      - NODE_ID=kv-s2-r
+      - SHARD_ID=shard-2
+      - ROLE=REPLICA
+      - GRPC_ADDR=0.0.0.0:6000
+      - ADVERTISE_ADDR=kv-s2-r:6000
+      - HTTP_ADDR=0.0.0.0:6100
+      - PEER_ADDR=kv-s2-p:6000
+      - META_ADDRS=meta-1:5000,meta-2:5000,meta-3:5000
+      - REPLICATION_MODE=SYNC
+      - DATA_DIR=/data
+    ports:
+      - "6004:6000"
+      - "6104:6100"
+    volumes:
+      - kv_s2_r_data:/data
+    depends_on: [meta-1, meta-2, meta-3]
+    networks: [veckv-net]
+    cap_add: [NET_ADMIN]
+
+  # ==================== 4. Vector Shards (2 Shards x 2 Replicas) + Embedder ====================
+  embedder:
+    container_name: veckv-embedder
+    build:
+      context: .
+      dockerfile: services/vector-shard/Dockerfile.embedder
+    environment:
+      - GRPC_ADDR=0.0.0.0:7200
+      - HTTP_ADDR=0.0.0.0:7201
+      - MODEL_NAME=BAAI/bge-small-zh-v1.5
+    ports:
+      - "7200:7200"
+      - "7201:7201"
+    networks: [veckv-net]
+
+  vec-s1-p:
+    container_name: veckv-vec-s1-p
+    build:
+      context: .
+      dockerfile: services/vector-shard/Dockerfile
+    environment:
+      - NODE_ID=vec-s1-p
+      - SHARD_ID=shard-1
+      - ROLE=PRIMARY
+      - GRPC_ADDR=0.0.0.0:7000
+      - ADVERTISE_ADDR=vec-s1-p:7000
+      - HTTP_ADDR=0.0.0.0:7100
+      - PEER_ADDR=vec-s1-r:7000
+      - META_ADDRS=meta-1:5000,meta-2:5000,meta-3:5000
+      - INDEX_TYPE=HNSW
+      - REPLICATION_MODE=SYNC
+      - VECTOR_DIM=512
+      - DATA_DIR=/data
+    ports:
+      - "7001:7000"
+      - "7101:7100"
+    volumes:
+      - vec_s1_p_data:/data
+    depends_on: [meta-1, meta-2, meta-3]
+    networks: [veckv-net]
+    cap_add: [NET_ADMIN]
+
+  vec-s1-r:
+    container_name: veckv-vec-s1-r
+    build:
+      context: .
+      dockerfile: services/vector-shard/Dockerfile
+    environment:
+      - NODE_ID=vec-s1-r
+      - SHARD_ID=shard-1
+      - ROLE=REPLICA
+      - GRPC_ADDR=0.0.0.0:7000
+      - ADVERTISE_ADDR=vec-s1-r:7000
+      - HTTP_ADDR=0.0.0.0:7100
+      - PEER_ADDR=vec-s1-p:7000
+      - META_ADDRS=meta-1:5000,meta-2:5000,meta-3:5000
+      - INDEX_TYPE=HNSW
+      - REPLICATION_MODE=SYNC
+      - VECTOR_DIM=512
+      - DATA_DIR=/data
+    ports:
+      - "7002:7000"
+      - "7102:7100"
+    volumes:
+      - vec_s1_r_data:/data
+    depends_on: [meta-1, meta-2, meta-3]
+    networks: [veckv-net]
+    cap_add: [NET_ADMIN]
+
+  vec-s2-p:
+    container_name: veckv-vec-s2-p
+    build:
+      context: .
+      dockerfile: services/vector-shard/Dockerfile
+    environment:
+      - NODE_ID=vec-s2-p
+      - SHARD_ID=shard-2
+      - ROLE=PRIMARY
+      - GRPC_ADDR=0.0.0.0:7000
+      - ADVERTISE_ADDR=vec-s2-p:7000
+      - HTTP_ADDR=0.0.0.0:7100
+      - PEER_ADDR=vec-s2-r:7000
+      - META_ADDRS=meta-1:5000,meta-2:5000,meta-3:5000
+      - INDEX_TYPE=HNSW
+      - REPLICATION_MODE=SYNC
+      - VECTOR_DIM=512
+      - DATA_DIR=/data
+    ports:
+      - "7003:7000"
+      - "7103:7100"
+    volumes:
+      - vec_s2_p_data:/data
+    depends_on: [meta-1, meta-2, meta-3]
+    networks: [veckv-net]
+    cap_add: [NET_ADMIN]
+
+  vec-s2-r:
+    container_name: veckv-vec-s2-r
+    build:
+      context: .
+      dockerfile: services/vector-shard/Dockerfile
+    environment:
+      - NODE_ID=vec-s2-r
+      - SHARD_ID=shard-2
+      - ROLE=REPLICA
+      - GRPC_ADDR=0.0.0.0:7000
+      - ADVERTISE_ADDR=vec-s2-r:7000
+      - HTTP_ADDR=0.0.0.0:7100
+      - PEER_ADDR=vec-s2-p:7000
+      - META_ADDRS=meta-1:5000,meta-2:5000,meta-3:5000
+      - INDEX_TYPE=HNSW
+      - REPLICATION_MODE=SYNC
+      - VECTOR_DIM=512
+      - DATA_DIR=/data
+    ports:
+      - "7004:7000"
+      - "7104:7100"
+    volumes:
+      - vec_s2_r_data:/data
+    depends_on: [meta-1, meta-2, meta-3]
+    networks: [veckv-net]
+    cap_add: [NET_ADMIN]
+
+  # ==================== 5. Web Console (Dashboard + Hybrid Search UI) ====================
+  web-console:
+    container_name: veckv-web-console
+    build:
+      context: ./web-console
+      dockerfile: Dockerfile
+      args:
+        - VITE_GATEWAY_URL=http://localhost:8080
+        - VITE_CHAOS_URL=http://localhost:8090
+    ports:
+      - "3000:80"
+    depends_on:
+      - gateway
+      - chaos-agent
+    networks: [veckv-net]
+
+  # ==================== 6. Chaos Control Agent (Web One-Click Fault Injection) ====================
+  chaos-agent:
+    container_name: veckv-chaos-agent
+    build:
+      context: ./infra/chaos-agent
+      dockerfile: Dockerfile
+    environment:
+      - HTTP_ADDR=0.0.0.0:8090
+      - GATEWAY_URL=http://gateway:8080
+      - CONTAINER_PREFIX=veckv-
+    ports:
+      - "8090:8090"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [veckv-net]
+
+volumes:
+  meta1_data:
+  meta2_data:
+  meta3_data:
+  kv_s1_p_data:
+  kv_s1_r_data:
+  kv_s2_p_data:
+  kv_s2_r_data:
+  vec_s1_p_data:
+  vec_s1_r_data:
+  vec_s2_p_data:
+  vec_s2_r_data:
