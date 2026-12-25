@@ -6,9 +6,12 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 
 	"veckv/gen/go/metapb"
 )
+
+const preVoteMetadataKey = "x-raft-prevote"
 
 // GRPCTransport implements PeerTransport using pooled gRPC client connections.
 type GRPCTransport struct {
@@ -42,6 +45,16 @@ func (t *GRPCTransport) getClient(addr string) (metapb.RaftInternalServiceClient
 	}
 	t.conns[addr] = conn
 	return metapb.NewRaftInternalServiceClient(conn), nil
+}
+
+// SendPreVote sends a Raft §9.6 Pre-Vote RPC tagged via gRPC metadata without altering proto/meta.proto.
+func (t *GRPCTransport) SendPreVote(ctx context.Context, peerAddr string, req *metapb.RequestVoteRequest) (*metapb.RequestVoteResponse, error) {
+	c, err := t.getClient(peerAddr)
+	if err != nil {
+		return nil, err
+	}
+	outCtx := metadata.AppendToOutgoingContext(ctx, preVoteMetadataKey, "true")
+	return c.RequestVote(outCtx, req)
 }
 
 func (t *GRPCTransport) SendRequestVote(ctx context.Context, peerAddr string, req *metapb.RequestVoteRequest) (*metapb.RequestVoteResponse, error) {
@@ -87,7 +100,12 @@ func NewInternalServer(node *Node) *InternalServer {
 	return &InternalServer{node: node}
 }
 
-func (s *InternalServer) RequestVote(_ context.Context, req *metapb.RequestVoteRequest) (*metapb.RequestVoteResponse, error) {
+func (s *InternalServer) RequestVote(ctx context.Context, req *metapb.RequestVoteRequest) (*metapb.RequestVoteResponse, error) {
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		if vals := md.Get(preVoteMetadataKey); len(vals) > 0 && vals[0] == "true" {
+			return s.node.HandlePreVote(req), nil
+		}
+	}
 	return s.node.HandleRequestVote(req), nil
 }
 

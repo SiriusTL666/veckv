@@ -1,6 +1,7 @@
 package raft
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -13,36 +14,63 @@ func (noopSM) Apply([]byte) ([]byte, error) { return nil, nil }
 func (noopSM) Snapshot() ([]byte, error)    { return []byte(`{}`), nil }
 func (noopSM) Restore([]byte) error         { return nil }
 
-func TestWALPersistenceRoundTrip(t *testing.T) {
+func TestWALBinaryCRC32AndTornWriteRecovery(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "wal")
 	st, err := NewStorage(dir)
 	if err != nil {
 		t.Fatalf("NewStorage: %v", err)
 	}
 
-	entries := []*metapb.RaftLogEntry{
-		{Index: 0, Term: 0},
+	if err := st.SaveHardState(2, "meta-1", 0, 0); err != nil {
+		t.Fatalf("SaveHardState: %v", err)
+	}
+	if err := st.AppendEntries([]*metapb.RaftLogEntry{
 		{Index: 1, Term: 1, Command: []byte("cmd-1")},
 		{Index: 2, Term: 2, Command: []byte("cmd-2")},
+		{Index: 3, Term: 2, Command: []byte("cmd-3-will-truncate")},
+	}); err != nil {
+		t.Fatalf("AppendEntries: %v", err)
 	}
-	if err := st.SaveState(2, "meta-1", 0, 0, entries); err != nil {
-		t.Fatalf("SaveState: %v", err)
+	// Record conflict truncation at index 3 and append replacement entry 3 in term 3
+	if err := st.AppendTruncate(3); err != nil {
+		t.Fatalf("AppendTruncate: %v", err)
+	}
+	if err := st.AppendEntries([]*metapb.RaftLogEntry{
+		{Index: 3, Term: 3, Command: []byte("cmd-3-replaced")},
+	}); err != nil {
+		t.Fatalf("AppendEntries replacement: %v", err)
 	}
 	if err := st.SaveSnapshot([]byte(`{"ok":true}`)); err != nil {
 		t.Fatalf("SaveSnapshot: %v", err)
 	}
+	_ = st.Close()
 
-	term, votedFor, snapIdx, snapTerm, loaded, err := st.LoadState()
+	// Simulate mid-write crash / power loss by appending corrupted partial bytes to WAL tail
+	f, err := os.OpenFile(st.WALPath(), os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
-		t.Fatalf("LoadState: %v", err)
+		t.Fatalf("open wal for corruption injection: %v", err)
 	}
-	if term != 2 || votedFor != "meta-1" || snapIdx != 0 || snapTerm != 0 || len(loaded) != 3 {
-		t.Fatalf("unexpected loaded state: term=%d votedFor=%q snap=(%d,%d) len=%d", term, votedFor, snapIdx, snapTerm, len(loaded))
+	_, _ = f.Write([]byte{0x01, 0x00, 0x00, 0xDE, 0xAD, 0xBE, 0xEF, 0x99})
+	_ = f.Close()
+
+	// Re-open storage: LoadState MUST detect CRC32 mismatch, self-heal tail, and recover all 3 valid entries
+	st2, err := NewStorage(dir)
+	if err != nil {
+		t.Fatalf("reopen NewStorage: %v", err)
 	}
-	if string(loaded[2].Command) != "cmd-2" {
-		t.Fatalf("unexpected entry[2]: %q", loaded[2].Command)
+	defer st2.Close()
+
+	term, votedFor, snapIdx, snapTerm, loaded, err := st2.LoadState()
+	if err != nil {
+		t.Fatalf("LoadState after torn tail: %v", err)
 	}
-	snap, err := st.LoadSnapshot()
+	if term != 2 || votedFor != "meta-1" || snapIdx != 0 || snapTerm != 0 || len(loaded) != 4 {
+		t.Fatalf("unexpected recovered state: term=%d votedFor=%q snap=(%d,%d) len=%d", term, votedFor, snapIdx, snapTerm, len(loaded))
+	}
+	if string(loaded[2].Command) != "cmd-2" || string(loaded[3].Command) != "cmd-3-replaced" || loaded[3].Term != 3 {
+		t.Fatalf("unexpected recovered entries: e2=%q e3=%q(term=%d)", loaded[2].Command, loaded[3].Command, loaded[3].Term)
+	}
+	snap, err := st2.LoadSnapshot()
 	if err != nil || string(snap) != `{"ok":true}` {
 		t.Fatalf("unexpected snapshot: %q err=%v", snap, err)
 	}
@@ -58,8 +86,8 @@ func TestRequestVoteRejectsStaleLog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewNode: %v", err)
 	}
+	defer n.Stop()
 
-	// Give meta-1 a log up to index 2 at term 3
 	n.mu.Lock()
 	n.currentTerm = 3
 	n.log = append(n.log,
@@ -104,8 +132,8 @@ func TestAppendEntriesDoesNotClobberValidNewerEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewNode: %v", err)
 	}
+	defer n.Stop()
 
-	// Apply entries 1, 2, 3 in term 1
 	r1 := n.HandleAppendEntries(&metapb.AppendEntriesRequest{
 		Term:         1,
 		LeaderId:     "meta-1",
@@ -123,7 +151,7 @@ func TestAppendEntriesDoesNotClobberValidNewerEntries(t *testing.T) {
 		t.Fatalf("initial AppendEntries failed")
 	}
 
-	// Out-of-order delayed AppendEntries with only entry 1 MUST NOT truncate entries 2 and 3!
+	// Out-of-order delayed AppendEntries with only entry 1 MUST NOT truncate entries 2 and 3
 	r2 := n.HandleAppendEntries(&metapb.AppendEntriesRequest{
 		Term:         1,
 		LeaderId:     "meta-1",
