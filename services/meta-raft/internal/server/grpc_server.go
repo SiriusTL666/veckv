@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	"veckv/gen/go/metapb"
 	"veckv/services/meta-raft/internal/raft"
@@ -264,16 +266,26 @@ func (s *MetaServer) MetaPut(ctx context.Context, req *metapb.MetaPutRequest) (*
 }
 
 func (s *MetaServer) MetaGet(ctx context.Context, req *metapb.MetaGetRequest) (*metapb.MetaGetResponse, error) {
-	// Forward reads to Leader when known for linearizable reads; fall back to local state
+	// Linearizable read via Raft ReadIndex (§8):
+	//  - If Follower, forward transparently to the current Leader.
+	//  - If Leader, confirm majority quorum via ReadIndex before reading state machine
+	//    so an isolated minority old Leader NEVER returns stale data.
 	isLeader, _, _, leaderAddr := s.node.IsLeader()
-	if !isLeader && leaderAddr != "" {
-		if client, err := s.getLeaderClient(leaderAddr); err == nil {
-			fwdCtx, cancel := context.WithTimeout(ctx, 1000*time.Millisecond)
-			defer cancel()
-			if resp, err := client.MetaGet(fwdCtx, req); err == nil {
-				return resp, nil
+	if !isLeader {
+		if leaderAddr != "" {
+			if client, err := s.getLeaderClient(leaderAddr); err == nil {
+				fwdCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+				defer cancel()
+				return client.MetaGet(fwdCtx, req)
 			}
 		}
+		return nil, status.Errorf(codes.Unavailable, "no reachable raft leader for linearizable MetaGet")
+	}
+
+	readCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	if _, err := s.node.ReadIndex(readCtx); err != nil {
+		return nil, status.Errorf(codes.Unavailable, "linearizable read rejected: %v", err)
 	}
 
 	st := s.node.Status()

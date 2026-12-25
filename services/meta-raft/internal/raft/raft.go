@@ -16,6 +16,7 @@ var (
 	ErrNotLeader   = errors.New("node is not raft leader")
 	ErrStopped     = errors.New("raft node stopped")
 	ErrApplyFailed = errors.New("proposal lost leadership before commit")
+	ErrNoQuorum    = errors.New("leader lost quorum confirmation for linearizable read")
 )
 
 // ApplyResult is returned to the goroutine waiting on Propose().
@@ -31,8 +32,10 @@ type StateMachine interface {
 	Restore(snapshot []byte) error
 }
 
-// PeerTransport abstracts inter-node Raft RPCs so both real gRPC and unit tests work seamlessly.
+// PeerTransport abstracts inter-node Raft RPCs so both real gRPC and Chaos network
+// simulators work seamlessly against the exact same Raft implementation.
 type PeerTransport interface {
+	SendPreVote(ctx context.Context, peerAddr string, req *metapb.RequestVoteRequest) (*metapb.RequestVoteResponse, error)
 	SendRequestVote(ctx context.Context, peerAddr string, req *metapb.RequestVoteRequest) (*metapb.RequestVoteResponse, error)
 	SendAppendEntries(ctx context.Context, peerAddr string, req *metapb.AppendEntriesRequest) (*metapb.AppendEntriesResponse, error)
 	SendInstallSnapshot(ctx context.Context, peerAddr string, req *metapb.InstallSnapshotRequest) (*metapb.InstallSnapshotResponse, error)
@@ -69,8 +72,12 @@ type waitHandle struct {
 	ch   chan ApplyResult
 }
 
-// Node implements the full Raft consensus protocol (Leader election, log replication,
-// conflict fast-backup, WAL persistence, and snapshot compaction/installation).
+// Node implements the full Raft consensus protocol:
+//   - Pre-Vote (§9.6) to prevent partitioned/restarted nodes from disrupting a healthy Leader
+//   - Leader Election (§5.2) with randomized timeouts & §5.4.1 log up-to-date check
+//   - Log Replication (§5.3) with conflict fast-backup & §5.4.2 current-term commit rule
+//   - ReadIndex (§8) linearizable reads confirmed by majority quorum heartbeat round
+//   - Incremental CRC32 Append-Only WAL persistence + Snapshot compaction & InstallSnapshot (§7)
 type Node struct {
 	applyMu sync.Mutex // strict lock order: applyMu -> mu (serializes all sm Apply/Snapshot/Restore)
 	mu      sync.Mutex
@@ -97,9 +104,10 @@ type Node struct {
 	lastApplied uint64
 
 	// Volatile state on leaders
-	nextIndex    map[string]uint64
-	matchIndex   map[string]uint64
-	peerLastSeen map[string]time.Time
+	leaderNoopIdx uint64
+	nextIndex     map[string]uint64
+	matchIndex    map[string]uint64
+	peerLastSeen  map[string]time.Time
 
 	// Pending client proposals waiting for apply
 	waiters map[uint64]waitHandle
@@ -140,14 +148,17 @@ func NewNode(cfg Config, sm StateMachine, transport PeerTransport, onLeaderChang
 
 	term, votedFor, snapIdx, snapTerm, entries, err := st.LoadState()
 	if err != nil {
+		_ = st.Close()
 		return nil, err
 	}
 	snapData, err := st.LoadSnapshot()
 	if err != nil {
+		_ = st.Close()
 		return nil, err
 	}
 	if len(snapData) > 0 {
 		if err := sm.Restore(snapData); err != nil {
+			_ = st.Close()
 			return nil, fmt.Errorf("restore state machine snapshot: %w", err)
 		}
 	}
@@ -198,7 +209,7 @@ func (n *Node) Start() {
 	go n.applyLoop()
 }
 
-// Stop gracefully halts all Raft background goroutines.
+// Stop gracefully halts all Raft background goroutines and closes the WAL file.
 func (n *Node) Stop() {
 	n.mu.Lock()
 	if n.stopped {
@@ -212,9 +223,11 @@ func (n *Node) Stop() {
 	n.mu.Unlock()
 
 	n.wg.Wait()
+	_ = n.storage.Close()
 }
 
-// Propose appends a command to the Leader's Raft log and blocks until committed and applied.
+// Propose appends a command to the Leader's Raft log (via incremental CRC32 WAL)
+// and blocks until committed by a majority and applied to the state machine.
 func (n *Node) Propose(ctx context.Context, command []byte) ([]byte, error) {
 	n.mu.Lock()
 	if n.stopped {
@@ -233,23 +246,19 @@ func (n *Node) Propose(ctx context.Context, command []byte) ([]byte, error) {
 		Term:    term,
 		Command: append([]byte(nil), command...),
 	}
-	n.log = append(n.log, entry)
-	if err := n.persistLocked(); err != nil {
-		// Roll back in-memory append on disk failure
-		n.log = n.log[:len(n.log)-1]
+	if err := n.storage.AppendEntries([]*metapb.RaftLogEntry{entry}); err != nil {
 		n.mu.Unlock()
 		return nil, err
 	}
+	n.log = append(n.log, entry)
 
 	ch := make(chan ApplyResult, 1)
 	n.waiters[idx] = waitHandle{term: term, ch: ch}
 
-	// Single-node cluster fast path
 	if len(n.peerAddrs) == 0 {
 		n.commitIndex = idx
 		n.applyCond.Signal()
 	} else {
-		// Trigger immediate replication instead of waiting for next heartbeat tick
 		go n.broadcastAppendEntries(term)
 	}
 	n.mu.Unlock()
@@ -267,12 +276,173 @@ func (n *Node) Propose(ctx context.Context, command []byte) ([]byte, error) {
 	}
 }
 
+// ReadIndex implements Raft paper §8 linearizable reads without writing to the WAL:
+//  1. Verify this node is Leader and has committed its current-term No-Op entry.
+//  2. Record readIdx = commitIndex.
+//  3. Broadcast a lightweight quorum heartbeat round to confirm majority leadership
+//     (preventing stale reads from an isolated minority Leader during split-brain!).
+//  4. Wait until lastApplied >= readIdx before serving the read from the state machine.
+func (n *Node) ReadIndex(ctx context.Context) (uint64, error) {
+	// Step 1: Ensure leadership and that Leader's current-term noop entry is committed
+	var (
+		term    uint64
+		readIdx uint64
+		peers   map[string]string
+	)
+	for {
+		n.mu.Lock()
+		if n.stopped {
+			n.mu.Unlock()
+			return 0, ErrStopped
+		}
+		if n.role != metapb.RaftRole_RAFT_LEADER {
+			n.mu.Unlock()
+			return 0, ErrNotLeader
+		}
+		if n.commitIndex >= n.leaderNoopIdx {
+			term = n.currentTerm
+			readIdx = n.commitIndex
+			peers = make(map[string]string, len(n.peerAddrs))
+			for k, v := range n.peerAddrs {
+				peers[k] = v
+			}
+			n.mu.Unlock()
+			break
+		}
+		curTerm := n.currentTerm
+		n.mu.Unlock()
+
+		// Proactively push replication while waiting for noop commit
+		go n.broadcastAppendEntries(curTerm)
+		select {
+		case <-ctx.Done():
+			return 0, ErrNoQuorum
+		case <-n.stopCh:
+			return 0, ErrStopped
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+
+	// Step 2: Confirm majority quorum still recognizes this Leader (skip if single-node)
+	if len(peers) > 0 {
+		if err := n.confirmLeadership(ctx, term, peers); err != nil {
+			return 0, err
+		}
+	}
+
+	// Step 3: Wait until local state machine has applied through readIdx
+	for {
+		n.mu.Lock()
+		if n.stopped {
+			n.mu.Unlock()
+			return 0, ErrStopped
+		}
+		if n.role != metapb.RaftRole_RAFT_LEADER || n.currentTerm != term {
+			n.mu.Unlock()
+			return 0, ErrNotLeader
+		}
+		if n.lastApplied >= readIdx {
+			n.mu.Unlock()
+			return readIdx, nil
+		}
+		n.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-n.stopCh:
+			return 0, ErrStopped
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+func (n *Node) confirmLeadership(ctx context.Context, term uint64, peers map[string]string) error {
+	total := len(peers) + 1
+	majority := total/2 + 1
+	needed := majority - 1 // self counts as 1
+
+	ackCh := make(chan bool, len(peers))
+	stepDownCh := make(chan uint64, len(peers))
+
+	rpcCtx, cancel := context.WithTimeout(ctx, n.cfg.RPCTimeout)
+	defer cancel()
+
+	for pid, addr := range peers {
+		peerID, peerAddr := pid, addr
+		go func() {
+			n.mu.Lock()
+			if n.stopped || n.role != metapb.RaftRole_RAFT_LEADER || n.currentTerm != term {
+				n.mu.Unlock()
+				ackCh <- false
+				return
+			}
+			prevIdx := n.lastLogIndexLocked()
+			prevTerm := n.lastLogTermLocked()
+			leaderCommit := n.commitIndex
+			n.mu.Unlock()
+
+			resp, err := n.transport.SendAppendEntries(rpcCtx, peerAddr, &metapb.AppendEntriesRequest{
+				Term:         term,
+				LeaderId:     n.cfg.NodeID,
+				LeaderAddr:   n.cfg.AdvertiseAddr,
+				PrevLogIndex: prevIdx,
+				PrevLogTerm:  prevTerm,
+				Entries:      nil,
+				LeaderCommit: leaderCommit,
+			})
+			if err != nil {
+				ackCh <- false
+				return
+			}
+			if resp.Term > term {
+				stepDownCh <- resp.Term
+				ackCh <- false
+				return
+			}
+			n.mu.Lock()
+			if n.role == metapb.RaftRole_RAFT_LEADER && n.currentTerm == term {
+				n.peerLastSeen[peerID] = time.Now()
+			}
+			n.mu.Unlock()
+			ackCh <- true
+		}()
+	}
+
+	acks := 0
+	responses := 0
+	for responses < len(peers) {
+		select {
+		case higherTerm := <-stepDownCh:
+			n.mu.Lock()
+			if higherTerm > n.currentTerm {
+				n.becomeFollowerLocked(higherTerm, "", "")
+			}
+			n.mu.Unlock()
+			return ErrNotLeader
+		case ok := <-ackCh:
+			responses++
+			if ok {
+				acks++
+				if acks >= needed {
+					return nil
+				}
+			}
+		case <-rpcCtx.Done():
+			return ErrNoQuorum
+		case <-n.stopCh:
+			return ErrStopped
+		}
+	}
+	return ErrNoQuorum
+}
+
 // Status returns current Raft telemetry for GetRaftStatus and /health.
 func (n *Node) Status() Status {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	alive := int32(1) // self
+	alive := int32(1)
 	cutoff := time.Now().Add(-3 * n.cfg.ElectionTimeoutMax)
 	if n.role == metapb.RaftRole_RAFT_LEADER {
 		for _, ts := range n.peerLastSeen {
@@ -281,7 +451,6 @@ func (n *Node) Status() Status {
 			}
 		}
 	} else if n.leaderID != "" && time.Since(n.lastHeard) < n.cfg.ElectionTimeoutMax*2 {
-		// Follower knows at least self + leader are alive
 		alive = int32(len(n.peerAddrs) + 1)
 		if alive > 2 {
 			alive = 2
@@ -310,6 +479,43 @@ func (n *Node) IsLeader() (bool, uint64, string, string) {
 
 // ==================== Incoming Raft RPC Handlers ====================
 
+// HandlePreVote implements Raft dissertation §9.6 Pre-Vote check.
+// CRITICAL: Pre-Vote NEVER increments currentTerm, NEVER mutates votedFor, and NEVER steps down
+// a healthy Leader — eliminating term-bump disruption when partitioned or restarted nodes rejoin.
+func (n *Node) HandlePreVote(req *metapb.RequestVoteRequest) *metapb.RequestVoteResponse {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	resp := &metapb.RequestVoteResponse{
+		Term:        n.currentTerm,
+		VoteGranted: false,
+	}
+
+	// Leader-lease disruptive-server guard (§4.2.3 & §9.6):
+	// If we are a healthy Leader or recently heard from one, reject Pre-Vote outright.
+	if n.role == metapb.RaftRole_RAFT_LEADER {
+		return resp
+	}
+	if n.leaderID != "" && time.Since(n.lastHeard) < n.cfg.ElectionTimeoutMin {
+		return resp
+	}
+
+	// Proposed next term must be strictly greater than (or at least equal to) our currentTerm
+	if req.Term < n.currentTerm {
+		return resp
+	}
+
+	myLastIdx := n.lastLogIndexLocked()
+	myLastTerm := n.lastLogTermLocked()
+	upToDate := req.LastLogTerm > myLastTerm ||
+		(req.LastLogTerm == myLastTerm && req.LastLogIndex >= myLastIdx)
+
+	if upToDate {
+		resp.VoteGranted = true
+	}
+	return resp
+}
+
 // HandleRequestVote implements Raft §5.2 & §5.4.1 leader election voting rules.
 func (n *Node) HandleRequestVote(req *metapb.RequestVoteRequest) *metapb.RequestVoteResponse {
 	n.mu.Lock()
@@ -337,7 +543,7 @@ func (n *Node) HandleRequestVote(req *metapb.RequestVoteRequest) *metapb.Request
 	if (n.votedFor == "" || n.votedFor == req.CandidateId) && upToDate {
 		n.votedFor = req.CandidateId
 		n.lastHeard = time.Now()
-		if err := n.persistLocked(); err != nil {
+		if err := n.persistHardStateLocked(); err != nil {
 			log.Printf("[%s] ERROR persist vote: %v", n.cfg.NodeID, err)
 			return resp
 		}
@@ -348,7 +554,8 @@ func (n *Node) HandleRequestVote(req *metapb.RequestVoteRequest) *metapb.Request
 	return resp
 }
 
-// HandleAppendEntries implements Raft §5.3 log replication, heartbeat reset, and fast conflict backup.
+// HandleAppendEntries implements Raft §5.3 log replication, heartbeat reset, fast conflict backup,
+// and incremental binary WAL writes.
 func (n *Node) HandleAppendEntries(req *metapb.AppendEntriesRequest) *metapb.AppendEntriesResponse {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -371,7 +578,6 @@ func (n *Node) HandleAppendEntries(req *metapb.AppendEntriesRequest) *metapb.App
 	n.lastHeard = time.Now()
 	resp.Term = n.currentTerm
 
-	// Handle RPC whose PrevLogIndex is behind our snapshot (delayed/duplicate RPC)
 	entries := req.Entries
 	prevIdx := req.PrevLogIndex
 	prevTerm := req.PrevLogTerm
@@ -379,7 +585,6 @@ func (n *Node) HandleAppendEntries(req *metapb.AppendEntriesRequest) *metapb.App
 	if prevIdx < n.snapshotLastIndex {
 		overlap := n.snapshotLastIndex - prevIdx
 		if overlap >= uint64(len(entries)) {
-			// Entire batch already covered by snapshot
 			resp.Success = true
 			return resp
 		}
@@ -407,25 +612,39 @@ func (n *Node) HandleAppendEntries(req *metapb.AppendEntriesRequest) *metapb.App
 	}
 
 	// Merge entries: ONLY truncate on an actual term mismatch (never clobber valid newer entries)
-	modified := false
+	var (
+		truncatedAt uint64
+		toAppend    []*metapb.RaftLogEntry
+	)
 	for i, e := range entries {
 		targetIdx := prevIdx + 1 + uint64(i)
 		if targetIdx <= n.lastLogIndexLocked() {
 			if n.termAtLocked(targetIdx) != e.Term {
 				slicePos := targetIdx - n.snapshotLastIndex
 				n.log = n.log[:slicePos]
-				n.log = append(n.log, cloneEntry(e))
-				modified = true
+				if truncatedAt == 0 || targetIdx < truncatedAt {
+					truncatedAt = targetIdx
+				}
+				cloned := cloneEntry(e)
+				n.log = append(n.log, cloned)
+				toAppend = append(toAppend, cloned)
 			}
 		} else {
-			n.log = append(n.log, cloneEntry(e))
-			modified = true
+			cloned := cloneEntry(e)
+			n.log = append(n.log, cloned)
+			toAppend = append(toAppend, cloned)
 		}
 	}
 
-	if modified {
-		if err := n.persistLocked(); err != nil {
-			log.Printf("[%s] ERROR persist append entries: %v", n.cfg.NodeID, err)
+	if truncatedAt > 0 {
+		if err := n.storage.AppendTruncate(truncatedAt); err != nil {
+			log.Printf("[%s] ERROR wal truncate %d: %v", n.cfg.NodeID, truncatedAt, err)
+			return resp
+		}
+	}
+	if len(toAppend) > 0 {
+		if err := n.storage.AppendEntries(toAppend); err != nil {
+			log.Printf("[%s] ERROR wal append %d entries: %v", n.cfg.NodeID, len(toAppend), err)
 			return resp
 		}
 	}
@@ -482,7 +701,6 @@ func (n *Node) HandleInstallSnapshot(req *metapb.InstallSnapshotRequest) *metapb
 		return resp
 	}
 
-	// Retain suffix if log already contains LastIncludedIndex with matching term
 	if req.LastIncludedIndex <= n.lastLogIndexLocked() && n.termAtLocked(req.LastIncludedIndex) == req.LastIncludedTerm {
 		cut := req.LastIncludedIndex - n.snapshotLastIndex
 		suffix := append([]*metapb.RaftLogEntry{{Index: req.LastIncludedIndex, Term: req.LastIncludedTerm}}, n.log[cut+1:]...)
@@ -495,13 +713,13 @@ func (n *Node) HandleInstallSnapshot(req *metapb.InstallSnapshotRequest) *metapb
 	n.snapshotLastTerm = req.LastIncludedTerm
 	n.commitIndex = req.LastIncludedIndex
 	n.lastApplied = req.LastIncludedIndex
-	if err := n.persistLocked(); err != nil {
-		log.Printf("[%s] ERROR persist post-snapshot state: %v", n.cfg.NodeID, err)
+	if err := n.storage.RewriteState(n.currentTerm, n.votedFor, n.snapshotLastIndex, n.snapshotLastTerm, n.log); err != nil {
+		log.Printf("[%s] ERROR rewrite post-snapshot wal: %v", n.cfg.NodeID, err)
 	}
 	return resp
 }
 
-// ==================== Internal Loops ====================
+// ==================== Internal Election, Replication & Apply Loops ====================
 
 func (n *Node) electionLoop() {
 	defer n.wg.Done()
@@ -521,9 +739,67 @@ func (n *Node) electionLoop() {
 			return
 		}
 		if n.role != metapb.RaftRole_RAFT_LEADER && time.Since(n.lastHeard) >= timeout {
-			n.startElectionLocked()
+			n.startPreVoteLocked()
 		}
 		n.mu.Unlock()
+	}
+}
+
+// startPreVoteLocked probes peers before bumping currentTerm (Raft §9.6).
+// Only if a majority grant Pre-Vote does the node escalate to a real election.
+func (n *Node) startPreVoteLocked() {
+	n.lastHeard = time.Now()
+	totalNodes := len(n.peerAddrs) + 1
+	if totalNodes == 1 {
+		n.startElectionLocked()
+		return
+	}
+
+	baseTerm := n.currentTerm
+	nextTerm := baseTerm + 1
+	lastIdx := n.lastLogIndexLocked()
+	lastTerm := n.lastLogTermLocked()
+	majority := totalNodes/2 + 1
+
+	preVotes := 1 // self
+	var pvMu sync.Mutex
+
+	for _, peerAddr := range n.peerAddrs {
+		addr := peerAddr
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), n.cfg.RPCTimeout)
+			defer cancel()
+
+			resp, err := n.transport.SendPreVote(ctx, addr, &metapb.RequestVoteRequest{
+				Term:         nextTerm,
+				CandidateId:  n.cfg.NodeID,
+				LastLogIndex: lastIdx,
+				LastLogTerm:  lastTerm,
+			})
+			if err != nil {
+				return
+			}
+
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			if n.stopped || n.role == metapb.RaftRole_RAFT_LEADER || n.currentTerm != baseTerm {
+				return
+			}
+			// If a peer is already on a higher term, silently catch up without disrupting it
+			if resp.Term > n.currentTerm {
+				n.becomeFollowerLocked(resp.Term, "", "")
+				return
+			}
+			if resp.VoteGranted {
+				pvMu.Lock()
+				preVotes++
+				won := preVotes == majority
+				pvMu.Unlock()
+				if won {
+					n.startElectionLocked()
+				}
+			}
+		}()
 	}
 }
 
@@ -534,7 +810,7 @@ func (n *Node) startElectionLocked() {
 	n.leaderID = ""
 	n.leaderAddr = ""
 	n.lastHeard = time.Now()
-	if err := n.persistLocked(); err != nil {
+	if err := n.persistHardStateLocked(); err != nil {
 		log.Printf("[%s] ERROR persist election start: %v", n.cfg.NodeID, err)
 	}
 
@@ -546,7 +822,6 @@ func (n *Node) startElectionLocked() {
 
 	log.Printf("[%s] starting election for term %d (lastIdx=%d, lastTerm=%d)", n.cfg.NodeID, term, lastIdx, lastTerm)
 
-	// Single-node edge case
 	if totalNodes == 1 {
 		n.becomeLeaderLocked()
 		return
@@ -606,14 +881,16 @@ func (n *Node) becomeLeaderLocked() {
 
 	// Append a no-op entry in currentTerm so entries from previous terms commit promptly (Raft §8)
 	noopIdx := n.lastLogIndexLocked() + 1
-	n.log = append(n.log, &metapb.RaftLogEntry{
+	noopEntry := &metapb.RaftLogEntry{
 		Index:   noopIdx,
 		Term:    term,
 		Command: nil,
-	})
-	if err := n.persistLocked(); err != nil {
+	}
+	if err := n.storage.AppendEntries([]*metapb.RaftLogEntry{noopEntry}); err != nil {
 		log.Printf("[%s] ERROR persist leader noop: %v", n.cfg.NodeID, err)
 	}
+	n.log = append(n.log, noopEntry)
+	n.leaderNoopIdx = noopIdx
 
 	next := noopIdx
 	for pid := range n.peerAddrs {
@@ -657,7 +934,7 @@ func (n *Node) becomeFollowerLocked(newTerm uint64, leaderID, leaderAddr string)
 		}
 	}
 	if termChanged {
-		if err := n.persistLocked(); err != nil {
+		if err := n.persistHardStateLocked(); err != nil {
 			log.Printf("[%s] ERROR persist follower transition: %v", n.cfg.NodeID, err)
 		}
 	}
@@ -665,7 +942,6 @@ func (n *Node) becomeFollowerLocked(newTerm uint64, leaderID, leaderAddr string)
 
 func (n *Node) heartbeatLoop(term uint64) {
 	defer n.wg.Done()
-	// Send initial heartbeat immediately upon election
 	n.broadcastAppendEntries(term)
 
 	ticker := time.NewTicker(n.cfg.HeartbeatInterval)
@@ -713,7 +989,6 @@ func (n *Node) replicateToPeer(term uint64, peerID, peerAddr string) {
 
 	nextIdx := n.nextIndex[peerID]
 	if nextIdx <= n.snapshotLastIndex {
-		// Follower is behind our compacted snapshot: ship snapshot via InstallSnapshot
 		snapIdx := n.snapshotLastIndex
 		snapTerm := n.snapshotLastTerm
 		snapData, err := n.storage.LoadSnapshot()
@@ -805,7 +1080,6 @@ func (n *Node) replicateToPeer(term uint64, peerID, peerAddr string) {
 		}
 		n.advanceCommitIndexLocked()
 	} else {
-		// Fast conflict backup
 		if resp.ConflictTerm > 0 {
 			found := uint64(0)
 			for idx := n.lastLogIndexLocked(); idx > n.snapshotLastIndex; idx-- {
@@ -867,7 +1141,6 @@ func (n *Node) applyLoop() {
 		}
 		n.mu.Unlock()
 
-		// Acquire applyMu before mu so HandleInstallSnapshot can never interleave with Apply
 		n.applyMu.Lock()
 		n.mu.Lock()
 		var batch []*metapb.RaftLogEntry
@@ -887,7 +1160,6 @@ func (n *Node) applyLoop() {
 				resData []byte
 				resErr  error
 			)
-			// Skip leader no-op entries (empty command)
 			if len(entry.Command) > 0 {
 				resData, resErr = n.sm.Apply(entry.Command)
 			}
@@ -939,8 +1211,8 @@ func (n *Node) tryCompactLog(upToIndex uint64) {
 	n.snapshotLastIndex = upToIndex
 	n.snapshotLastTerm = snapTerm
 	n.log = newLog
-	if err := n.persistLocked(); err != nil {
-		log.Printf("[%s] ERROR persist compacted log: %v", n.cfg.NodeID, err)
+	if err := n.storage.RewriteState(n.currentTerm, n.votedFor, n.snapshotLastIndex, n.snapshotLastTerm, n.log); err != nil {
+		log.Printf("[%s] ERROR rewrite compacted wal: %v", n.cfg.NodeID, err)
 	}
 }
 
@@ -964,8 +1236,8 @@ func (n *Node) termAtLocked(index uint64) uint64 {
 	return n.log[index-n.snapshotLastIndex].Term
 }
 
-func (n *Node) persistLocked() error {
-	return n.storage.SaveState(n.currentTerm, n.votedFor, n.snapshotLastIndex, n.snapshotLastTerm, n.log)
+func (n *Node) persistHardStateLocked() error {
+	return n.storage.SaveHardState(n.currentTerm, n.votedFor, n.snapshotLastIndex, n.snapshotLastTerm)
 }
 
 func (n *Node) failAllWaitersLocked(err error) {
