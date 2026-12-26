@@ -35,6 +35,7 @@ bench-chaos/results/*.png
 bench-chaos/results/*.json
 !bench-chaos/results/.gitkeep
 
-# Env
+# Env & local-only agent handoff
 .env
 .env.local
+AGENTS.local.md
