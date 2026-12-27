@@ -1,0 +1,30 @@
+FROM python:3.11-slim-bookworm AS stubs
+WORKDIR /build
+COPY services/vector-shard/requirements-build.txt ./
+RUN python -m pip install --no-cache-dir -r requirements-build.txt
+COPY services/vector-shard/generate.py ./
+COPY proto/vector.proto proto/meta.proto /proto/
+RUN python generate.py /proto
+
+FROM python:3.11-slim-bookworm AS runtime
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
+    MODEL_NAME=BAAI/bge-small-zh-v1.5 FASTEMBED_CACHE_PATH=/opt/models \
+    HF_HUB_DISABLE_TELEMETRY=1 TOKENIZERS_PARALLELISM=false
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+COPY services/vector-shard/requirements-common.txt services/vector-shard/requirements-embedder.txt ./
+RUN python -m pip install --no-cache-dir --no-compile -r requirements-embedder.txt
+COPY --from=stubs /build/vec/ ./vec/
+COPY services/vector-shard/vec/__init__.py services/vector-shard/vec/runtime.py services/vector-shard/vec/embedder.py ./vec/
+
+FROM runtime AS model
+RUN HF_HUB_DISABLE_XET=1 python -m vec.embedder --prefetch
+
+FROM runtime
+COPY --from=model --chown=65534:65534 /opt/models/ /opt/models/
+ENV HF_HUB_OFFLINE=1
+USER 65534:65534
+RUN --network=none python -c "from vec.embedder import load_model; load_model()"
+EXPOSE 7200 7201
+CMD ["python", "-m", "vec.embedder"]

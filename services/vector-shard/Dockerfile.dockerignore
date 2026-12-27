@@ -1,0 +1,7 @@
+**
+!proto/meta.proto
+!proto/vector.proto
+!services/vector-shard/requirements*.txt
+!services/vector-shard/generate.py
+!services/vector-shard/vec/*.py
+services/vector-shard/vec/*_pb2*.py
