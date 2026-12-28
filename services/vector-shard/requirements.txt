@@ -1,0 +1,4 @@
+-r requirements-common.txt
+faiss-cpu==1.10.0
+hnswlib==0.8.0
+packaging==24.2
