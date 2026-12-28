@@ -33,15 +33,16 @@ func (s *KVServer) Put(ctx context.Context, req *kvpb.PutRequest) (*kvpb.PutResp
 		return &kvpb.PutResponse{Ok: false, NodeId: s.nodeID, Error: "doc_id is required"}, nil
 	}
 
-	entry, err := s.store.Put(req.GetDocId(), req.GetText(), req.GetMetadataJson())
+	seq, replicated, err := s.repl.Write(ctx, req.GetReplicationMode(), func() (*kvpb.KVWalEntry, error) {
+		return s.store.Put(req.GetDocId(), req.GetText(), req.GetMetadataJson())
+	})
 	if err != nil {
 		return &kvpb.PutResponse{Ok: false, NodeId: s.nodeID, Error: err.Error()}, nil
 	}
 
-	replicated := s.repl.Replicate(ctx, entry, req.GetReplicationMode())
 	return &kvpb.PutResponse{
 		Ok:         true,
-		Seq:        entry.GetSeq(),
+		Seq:        seq,
 		Replicated: replicated,
 		NodeId:     s.nodeID,
 	}, nil
@@ -68,15 +69,16 @@ func (s *KVServer) Delete(ctx context.Context, req *kvpb.DeleteRequest) (*kvpb.D
 		return &kvpb.DeleteResponse{Ok: false, NodeId: s.nodeID, Error: "doc_id is required"}, nil
 	}
 
-	entry, err := s.store.Delete(req.GetDocId())
+	seq, replicated, err := s.repl.Write(ctx, req.GetReplicationMode(), func() (*kvpb.KVWalEntry, error) {
+		return s.store.Delete(req.GetDocId())
+	})
 	if err != nil {
 		return &kvpb.DeleteResponse{Ok: false, NodeId: s.nodeID, Error: err.Error()}, nil
 	}
 
-	replicated := s.repl.Replicate(ctx, entry, req.GetReplicationMode())
 	return &kvpb.DeleteResponse{
 		Ok:         true,
-		Seq:        entry.GetSeq(),
+		Seq:        seq,
 		Replicated: replicated,
 		NodeId:     s.nodeID,
 	}, nil
@@ -106,7 +108,7 @@ func (s *KVServer) FilterByMetadata(_ context.Context, req *kvpb.FilterRequest) 
 }
 
 func (s *KVServer) ReplicateEntries(_ context.Context, req *kvpb.ReplicateEntriesRequest) (*kvpb.ReplicateEntriesResponse, error) {
-	seq, err := s.store.ApplyWalEntries(req.GetEntries())
+	seq, err := s.repl.ApplyReplicaEntries(req.GetEntries())
 	if err != nil {
 		return &kvpb.ReplicateEntriesResponse{
 			Ok:         false,

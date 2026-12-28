@@ -142,7 +142,6 @@ func (m *Manager) SetConfig(mode *kvpb.ReplicationMode, newRole string, newPeerA
 // UpdateFromHeartbeat applies role promotion/demotion and peer address updates returned by Meta-Raft.
 func (m *Manager) UpdateFromHeartbeat(assignedRole metapb.NodeRole, peerAddr string) {
 	m.mu.Lock()
-	demoted := false
 
 	if assignedRole == metapb.NodeRole_ROLE_PRIMARY && m.role != config.RolePrimary {
 		slog.Warn("promoted to PRIMARY by control plane", "node_id", m.nodeID, "old_role", m.role)
@@ -150,17 +149,42 @@ func (m *Manager) UpdateFromHeartbeat(assignedRole metapb.NodeRole, peerAddr str
 	} else if assignedRole == metapb.NodeRole_ROLE_REPLICA && m.role != config.RoleReplica {
 		slog.Warn("demoted to REPLICA by control plane", "node_id", m.nodeID, "old_role", m.role)
 		m.role = config.RoleReplica
-		demoted = true
 	}
 	if peerAddr != "" && peerAddr != m.peerAddr {
 		slog.Info("peer address updated from heartbeat", "node_id", m.nodeID, "old_peer", m.peerAddr, "new_peer", peerAddr)
 		m.resetPeerConnLocked(peerAddr)
 	}
 	m.mu.Unlock()
+}
 
-	if demoted {
-		m.StartCatchUpLoop(context.Background())
+// Write holds the role stable through the local commit, but never across a peer RPC.
+func (m *Manager) Write(ctx context.Context, mode kvpb.ReplicationMode, commit func() (*kvpb.KVWalEntry, error)) (uint64, bool, error) {
+	m.mu.RLock()
+	if m.role != config.RolePrimary {
+		m.mu.RUnlock()
+		return 0, false, fmt.Errorf("client writes require PRIMARY")
 	}
+	// Proto3 cannot distinguish an omitted enum from REPL_SYNC (zero).
+	if mode == kvpb.ReplicationMode_REPL_SYNC {
+		mode = m.mode
+	}
+	entry, err := commit()
+	m.mu.RUnlock()
+	if err != nil {
+		return 0, false, err
+	}
+	return entry.GetSeq(), m.Replicate(ctx, entry, mode), nil
+}
+
+// ApplyReplicaEntries serializes incoming WAL commits with role changes.
+func (m *Manager) ApplyReplicaEntries(entries []*kvpb.KVWalEntry) (uint64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.role != config.RoleReplica {
+		_, seq := m.store.Stats()
+		return seq, fmt.Errorf("replication target must be REPLICA")
+	}
+	return m.store.ApplyWalEntries(entries)
 }
 
 // Replicate sends entry to the peer according to mode.
@@ -191,7 +215,7 @@ func (m *Manager) Replicate(ctx context.Context, entry *kvpb.KVWalEntry, mode kv
 func (m *Manager) SyncFromPeer(ctx context.Context) (uint64, error) {
 	_, localSeq := m.store.Stats()
 	peerAddr := m.PeerAddr()
-	if peerAddr == "" {
+	if peerAddr == "" || m.Role() != config.RoleReplica {
 		return localSeq, nil
 	}
 
@@ -215,7 +239,7 @@ func (m *Manager) SyncFromPeer(ctx context.Context) (uint64, error) {
 		return localSeq, nil
 	}
 
-	appliedSeq, err := m.store.ApplyWalEntries(resp.GetEntries())
+	appliedSeq, err := m.ApplyReplicaEntries(resp.GetEntries())
 	if err != nil {
 		return appliedSeq, fmt.Errorf("apply synced entries: %w", err)
 	}
@@ -223,15 +247,13 @@ func (m *Manager) SyncFromPeer(ctx context.Context) (uint64, error) {
 	return appliedSeq, nil
 }
 
-// StartCatchUpLoop runs SyncFromPeer in the background until it succeeds once or the manager stops.
+// StartCatchUpLoop periodically repairs missed pushes, including a lost final ASYNC batch.
 func (m *Manager) StartCatchUpLoop(ctx context.Context) {
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
 		for {
-			if _, err := m.SyncFromPeer(ctx); err == nil {
-				return
-			} else {
+			if _, err := m.SyncFromPeer(ctx); err != nil {
 				slog.Debug("catch-up sync pending", "node_id", m.nodeID, "peer", m.PeerAddr(), "err", err)
 			}
 
@@ -292,8 +314,8 @@ func (m *Manager) asyncWorker() {
 
 func (m *Manager) sendBatch(ctx context.Context, entries []*kvpb.KVWalEntry) error {
 	peerAddr := m.PeerAddr()
-	if peerAddr == "" || len(entries) == 0 {
-		return nil
+	if peerAddr == "" || m.Role() != config.RolePrimary || len(entries) == 0 {
+		return fmt.Errorf("no active primary replication route")
 	}
 	client, err := m.getOrDialPeer(peerAddr)
 	if err != nil {
@@ -310,8 +332,33 @@ func (m *Manager) sendBatch(ctx context.Context, entries []*kvpb.KVWalEntry) err
 	if err != nil {
 		return err
 	}
-	if !resp.GetOk() {
-		return fmt.Errorf("peer rejected replication: %s", resp.GetError())
+	var target uint64
+	for _, e := range entries {
+		target = max(target, e.GetSeq())
+	}
+	// A later write can arrive before an earlier batch or after an outage.
+	// Replay the missing prefix under the original RPC deadline.
+	if !resp.GetOk() && resp.GetAppliedSeq()+1 < target && m.Role() == config.RolePrimary {
+		missing, _, err := m.store.ReadWalAfter(resp.GetAppliedSeq())
+		if err != nil {
+			return err
+		}
+		for len(missing) > 0 && resp.GetAppliedSeq() < target {
+			n := min(len(missing), asyncBatchLimit)
+			resp, err = client.ReplicateEntries(rpcCtx, &kvpb.ReplicateEntriesRequest{
+				PrimaryId: m.nodeID, Entries: missing[:n],
+			})
+			if err != nil {
+				return err
+			}
+			if !resp.GetOk() {
+				break
+			}
+			missing = missing[n:]
+		}
+	}
+	if !resp.GetOk() || resp.GetAppliedSeq() < target {
+		return fmt.Errorf("peer applied through %d, need %d: %s", resp.GetAppliedSeq(), target, resp.GetError())
 	}
 	return nil
 }
@@ -331,6 +378,9 @@ func (m *Manager) getOrDialPeer(addr string) (kvpb.KVServiceClient, error) {
 		return m.peerClient, nil
 	}
 
+	if m.peerAddr != addr {
+		return nil, fmt.Errorf("peer changed while dialing %s", addr)
+	}
 	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return nil, fmt.Errorf("dial peer %s: %w", addr, err)

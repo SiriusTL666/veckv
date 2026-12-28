@@ -67,8 +67,8 @@ func (c *Client) Start(ctx context.Context) {
 	go func() {
 		defer c.wg.Done()
 
-		if err := c.RegisterOnce(ctx); err != nil {
-			slog.Warn("initial meta registration failed, will retry", "node_id", c.cfg.NodeID, "err", err)
+		if err := c.HeartbeatOnce(ctx); err != nil {
+			slog.Warn("initial meta registration/heartbeat failed, will retry", "node_id", c.cfg.NodeID, "err", err)
 		}
 
 		ticker := time.NewTicker(c.cfg.HeartbeatInterval)
@@ -175,7 +175,13 @@ func (c *Client) HeartbeatOnce(ctx context.Context) error {
 	c.mu.Unlock()
 
 	if leaseID == "" {
-		return c.RegisterOnce(ctx)
+		if err := c.RegisterOnce(ctx); err != nil {
+			return err
+		}
+		// Only the heartbeat response supplies the assigned role and peer.
+		c.mu.Lock()
+		leaseID = c.leaseID
+		c.mu.Unlock()
 	}
 
 	docCount, lastSeq := c.state.Stats()

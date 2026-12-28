@@ -202,6 +202,9 @@ func (s *Store) ApplyWalEntries(entries []*kvpb.KVWalEntry) (uint64, error) {
 		if e.GetSeq() <= expectedMax {
 			continue
 		}
+		if e.GetSeq() != expectedMax+1 {
+			return s.lastSeq, fmt.Errorf("WAL gap: expected %d, got %d", expectedMax+1, e.GetSeq())
+		}
 		pending = append(pending, e)
 		expectedMax = e.GetSeq()
 	}
@@ -304,6 +307,9 @@ func (s *Store) ReadWalAfter(fromSeq uint64) ([]*kvpb.KVWalEntry, uint64, error)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	if fromSeq >= s.lastSeq {
+		return nil, s.lastSeq, nil
+	}
 	entries, err := s.wal.ReadAfter(fromSeq)
 	if err != nil {
 		return nil, s.lastSeq, err

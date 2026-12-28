@@ -204,6 +204,9 @@ func TestKVServerEndToEndReplicationFilterAndRecovery(t *testing.T) {
 
 	// 4. Stop replica, write more docs on primary (SYNC degrades gracefully), restart replica and SyncFromPeer.
 	replica.stop()
+	if cfg, err := primary.client.SetConfig(ctx, &kvpb.SetKVConfigRequest{ReplicationMode: kvpb.ReplicationMode_REPL_SYNC}); err != nil || !cfg.GetOk() {
+		t.Fatalf("switch back to SYNC: %v %v", cfg, err)
+	}
 
 	degraded, err := primary.client.Put(ctx, &kvpb.PutRequest{
 		DocId:           "d6",
@@ -237,5 +240,103 @@ func TestKVServerEndToEndReplicationFilterAndRecovery(t *testing.T) {
 	g7, err := restarted.client.Get(ctx, &kvpb.GetRequest{DocId: "d7"})
 	if err != nil || !g7.GetFound() || g7.GetDoc().GetText() != "while replica down 2" {
 		t.Fatalf("restarted replica missing d7: resp=%+v err=%v", g7, err)
+	}
+}
+
+func TestGapRepairAndIdleCatchUp(t *testing.T) {
+	ctx := context.Background()
+	p := startKVNode(t, "p", "s", config.RolePrimary, "", t.TempDir(), 0)
+	defer p.stop()
+	r := startKVNode(t, "r", "s", config.RoleReplica, p.addr, t.TempDir(), 0)
+	defer r.stop()
+	put := func(id string, replicated bool) {
+		t.Helper()
+		v, err := p.client.Put(ctx, &kvpb.PutRequest{DocId: id, Text: id})
+		if err != nil || !v.GetOk() || v.GetReplicated() != replicated {
+			t.Fatalf("put %s: %v %v", id, v, err)
+		}
+	}
+	put("missing", false)
+	if err := p.repl.SetConfig(nil, "", r.addr); err != nil {
+		t.Fatal(err)
+	}
+	put("next", true)
+	if n, seq := r.store.Stats(); n != 2 || seq != 2 {
+		t.Fatalf("after gap repair: count=%d seq=%d", n, seq)
+	}
+	r.repl.StartCatchUpLoop(ctx)
+	// Simulate a missed final push with no following client writes.
+	if _, err := p.store.Put("tail", "tail", "{}"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if n, seq := r.store.Stats(); n == 3 && seq == 3 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("replica failed to pull missing tail")
+}
+
+func TestRoleAndModeSwitch(t *testing.T) {
+	ctx := context.Background()
+	r := startKVNode(t, "r", "s", config.RoleReplica, "", t.TempDir(), 0)
+	defer r.stop()
+	p := startKVNode(t, "p", "s", config.RolePrimary, r.addr, t.TempDir(), 0)
+	defer p.stop()
+	put := &kvpb.PutRequest{DocId: "a", Text: "value"}
+	del := &kvpb.DeleteRequest{DocId: "a"}
+	checkReplica := func(node *runningKVNode) {
+		t.Helper()
+		_, before := node.store.Stats()
+		v, err := node.client.Put(ctx, put)
+		if err != nil || v.GetOk() || v.GetError() == "" {
+			t.Fatalf("replica Put: %v %v", v, err)
+		}
+		d, err := node.client.Delete(ctx, del)
+		if err != nil || d.GetOk() || d.GetError() == "" {
+			t.Fatalf("replica Delete: %v %v", d, err)
+		}
+		if _, after := node.store.Stats(); after != before {
+			t.Fatal("rejected writes advanced seq")
+		}
+	}
+	checkReplica(r)
+	ack, err := p.client.ReplicateEntries(ctx, &kvpb.ReplicateEntriesRequest{Entries: []*kvpb.KVWalEntry{{Seq: 1, Op: "PUT", Doc: &kvpb.Document{DocId: "bad"}}}})
+	if err != nil || ack.GetOk() || ack.GetAppliedSeq() != 0 {
+		t.Fatalf("reverse replication: %v %v", ack, err)
+	}
+	configure := func(mode kvpb.ReplicationMode, role string) {
+		t.Helper()
+		v, err := p.client.SetConfig(ctx, &kvpb.SetKVConfigRequest{ReplicationMode: mode, NewRole: role})
+		if err != nil || !v.GetOk() {
+			t.Fatalf("config: %v %v", v, err)
+		}
+	}
+	configure(kvpb.ReplicationMode_REPL_ASYNC, "")
+	v, err := p.client.Put(ctx, put)
+	if err != nil || !v.GetOk() || v.GetReplicated() {
+		t.Fatalf("async Put: %v %v", v, err)
+	}
+	d, err := p.client.Delete(ctx, del)
+	if err != nil || !d.GetOk() || d.GetReplicated() {
+		t.Fatalf("async Delete: %v %v", d, err)
+	}
+	configure(kvpb.ReplicationMode_REPL_SYNC, "")
+	v, err = p.client.Put(ctx, put)
+	if err != nil || !v.GetReplicated() {
+		t.Fatalf("sync Put: %v %v", v, err)
+	}
+	d, err = p.client.Delete(ctx, del)
+	if err != nil || !d.GetReplicated() {
+		t.Fatalf("sync Delete: %v %v", d, err)
+	}
+	configure(0, config.RoleReplica)
+	checkReplica(p)
+	configure(0, config.RolePrimary)
+	v, err = p.client.Put(ctx, put)
+	if err != nil || !v.GetReplicated() {
+		t.Fatalf("promoted Put: %v %v", v, err)
 	}
 }

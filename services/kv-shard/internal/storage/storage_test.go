@@ -199,6 +199,14 @@ func TestStoreApplyWalEntriesIdempotentAndSync(t *testing.T) {
 		t.Fatalf("ReadWalAfter(0) = (%d entries, latest=%d), want (4, 4)", len(entries), latest)
 	}
 
+	// Reject the entire batch before appending even its valid prefix.
+	if seq, err := replica.ApplyWalEntries([]*kvpb.KVWalEntry{entries[0], entries[2]}); err == nil || seq != 0 {
+		t.Fatalf("gap: seq=%d err=%v", seq, err)
+	}
+	if n, seq := replica.Stats(); n != 0 || seq != 0 {
+		t.Fatal("gap partially committed")
+	}
+
 	// Partial sync: first 2 entries.
 	appliedSeq, err := replica.ApplyWalEntries(entries[:2])
 	if err != nil || appliedSeq != 2 {
