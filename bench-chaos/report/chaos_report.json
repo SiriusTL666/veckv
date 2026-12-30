@@ -1,0 +1,361 @@
+{
+  "run_id": "1230114302",
+  "started": "2026-12-30 11:43:02",
+  "gateway": "http://localhost:8080",
+  "chaos": "http://localhost:8090",
+  "scenarios": {
+    "1": {
+      "rounds": [
+        {
+          "round": 1,
+          "killed": "meta-1",
+          "agent_resolved_leader": true,
+          "old_term": 1,
+          "new_leader": "meta-3",
+          "new_term": 2,
+          "election_rto_ms": 558.2,
+          "write_rto_ms": 543.4,
+          "markers_checked": 1,
+          "markers_lost": [],
+          "topology_unchanged": true,
+          "restart_ok": true,
+          "rejoin_s": 0.42
+        },
+        {
+          "round": 2,
+          "killed": "meta-3",
+          "agent_resolved_leader": true,
+          "old_term": 2,
+          "new_leader": "meta-1",
+          "new_term": 3,
+          "election_rto_ms": 630.7,
+          "write_rto_ms": 632.1,
+          "markers_checked": 2,
+          "markers_lost": [],
+          "topology_unchanged": true,
+          "restart_ok": true,
+          "rejoin_s": 0.52
+        },
+        {
+          "round": 3,
+          "killed": "meta-1",
+          "agent_resolved_leader": true,
+          "old_term": 3,
+          "new_leader": "meta-2",
+          "new_term": 4,
+          "election_rto_ms": 558.8,
+          "write_rto_ms": 747.7,
+          "markers_checked": 3,
+          "markers_lost": [],
+          "topology_unchanged": true,
+          "restart_ok": true,
+          "rejoin_s": 0.52
+        },
+        {
+          "round": 4,
+          "killed": "meta-2",
+          "agent_resolved_leader": true,
+          "old_term": 4,
+          "new_leader": "meta-3",
+          "new_term": 5,
+          "election_rto_ms": 807.6,
+          "write_rto_ms": 1021.1,
+          "markers_checked": 4,
+          "markers_lost": [],
+          "topology_unchanged": true,
+          "restart_ok": true,
+          "rejoin_s": 0.42
+        },
+        {
+          "round": 5,
+          "killed": "meta-3",
+          "agent_resolved_leader": true,
+          "old_term": 5,
+          "new_leader": "meta-1",
+          "new_term": 6,
+          "election_rto_ms": 634.5,
+          "write_rto_ms": 640.2,
+          "markers_checked": 5,
+          "markers_lost": [],
+          "topology_unchanged": true,
+          "restart_ok": true,
+          "rejoin_s": 0.31
+        }
+      ],
+      "election_rto_ms": [
+        558.2,
+        630.7,
+        558.8,
+        807.6,
+        634.5
+      ],
+      "write_rto_ms": [
+        543.4,
+        632.1,
+        747.7,
+        1021.1,
+        640.2
+      ],
+      "markers_lost": 0,
+      "topology_unchanged": true,
+      "all_rejoined": true
+    },
+    "2": {
+      "shard": "shard-1",
+      "killed": [
+        "kv-s1-p",
+        "vec-s1-p"
+      ],
+      "promoted": [
+        "kv-s1-r",
+        "vec-s1-r"
+      ],
+      "t_kill_s": 5.001,
+      "t_restart_s": 16.873,
+      "t_rejoin_s": 19.871,
+      "t_end_s": 24.966,
+      "write_rto_ms": 14257.8,
+      "lease_expiry_ms": {
+        "kv-s1-p": 4731.7,
+        "vec-s1-p": 5774.6
+      },
+      "promotion_ms": {
+        "kv-s1-r": 4731.7,
+        "vec-s1-r": 5774.6
+      },
+      "search": {
+        "all": {
+          "requests": 7694,
+          "ok": 7694,
+          "success_rate": 1.0,
+          "throughput_rps": 308.86003760118945,
+          "count": 7694,
+          "mean": 24.659153819423093,
+          "p50": 24.043782614171505,
+          "p90": 29.254839289933443,
+          "p95": 31.624041963368654,
+          "p99": 41.236118879169226,
+          "max": 74.30908968672156
+        },
+        "after_kill": {
+          "requests": 6207,
+          "ok": 6207,
+          "success_rate": 1.0,
+          "p99_ms": 41.67143302038312
+        },
+        "fault_window": {
+          "requests": 4438,
+          "ok": 4438,
+          "success_rate": 1.0,
+          "p99_ms": 44.11238618195057
+        },
+        "failover_traces": 1980,
+        "recall_vs_baseline": 0.9926,
+        "recall_samples": 27,
+        "errors_after_kill": []
+      },
+      "write": {
+        "all": {
+          "requests": 428,
+          "ok": 233,
+          "success_rate": 0.544392523364486,
+          "throughput_rps": 9.332991901273765,
+          "count": 233,
+          "mean": 198.56373564032398,
+          "p50": 136.25489687547088,
+          "p90": 198.1083699502051,
+          "p95": 1017.2772412188351,
+          "p99": 1136.9021441787481,
+          "max": 1138.1801292300224
+        },
+        "after_kill": {
+          "requests": 275,
+          "ok": 83,
+          "success_rate": 0.3018181818181818,
+          "p99_ms": 1138.1801292300224
+        },
+        "acked": 233,
+        "misrouted": 0,
+        "errors_after_kill": [
+          [
+            "gateway backend is unavailable",
+            192
+          ]
+        ]
+      },
+      "restart_ok": true
+    },
+    "3": {
+      "catch_up": {
+        "caught_up": true,
+        "seconds": 0.02,
+        "kv": [
+          {
+            "node_id": "kv-s1-r",
+            "role": "PRIMARY",
+            "doc_count": 1154,
+            "last_seq": 1154
+          },
+          {
+            "node_id": "kv-s1-p",
+            "role": "REPLICA",
+            "doc_count": 1154,
+            "last_seq": 1154
+          }
+        ],
+        "vec": [
+          {
+            "node_id": "vec-s1-r",
+            "role": "PRIMARY",
+            "vector_count": 1138,
+            "last_seq": 1162
+          },
+          {
+            "node_id": "vec-s1-p",
+            "role": "REPLICA",
+            "vector_count": 1138,
+            "last_seq": 1162
+          }
+        ]
+      },
+      "consistency": {
+        "kv": {
+          "nodes": [
+            "kv-s1-r",
+            "kv-s1-p"
+          ],
+          "wal_entries": [
+            1154,
+            1154
+          ],
+          "wal_identical": true,
+          "first_diff": null,
+          "acked_missing": {
+            "kv-s1-r": [],
+            "kv-s1-p": []
+          },
+          "acked_mismatch": []
+        },
+        "vec": {
+          "nodes": [
+            "vec-s1-r",
+            "vec-s1-p"
+          ],
+          "wal_entries": [
+            1162,
+            1162
+          ],
+          "wal_identical": true,
+          "first_diff": null,
+          "acked_missing": {
+            "vec-s1-r": [],
+            "vec-s1-p": []
+          }
+        }
+      },
+      "acked_writes": 233
+    },
+    "4": {
+      "delay_ms": 100,
+      "targets": [
+        "kv-s1-p",
+        "kv-s2-r",
+        "vec-s1-p",
+        "vec-s2-r"
+      ],
+      "writes_per_case": 200,
+      "concurrency": 4,
+      "results": {
+        "baseline/SYNC": {
+          "mode": "SYNC",
+          "requests": 200,
+          "ok": 200,
+          "success_rate": 1.0,
+          "throughput_rps": 36.40634427353448,
+          "count": 200,
+          "mean": 108.53421517647803,
+          "p50": 106.76019173115492,
+          "p90": 149.5799943804741,
+          "p95": 159.89542799070477,
+          "p99": 169.84218638390303,
+          "max": 189.9535609409213,
+          "replicated_ratio": 1.0
+        },
+        "baseline/ASYNC": {
+          "mode": "ASYNC",
+          "requests": 200,
+          "ok": 200,
+          "success_rate": 1.0,
+          "throughput_rps": 37.60882188139599,
+          "count": 200,
+          "mean": 105.15235195634887,
+          "p50": 103.5358039662242,
+          "p90": 149.12382559850812,
+          "p95": 157.71854389458895,
+          "p99": 166.6794759221375,
+          "max": 167.8860131651163,
+          "replicated_ratio": 0.0
+        },
+        "delayed/SYNC": {
+          "mode": "SYNC",
+          "requests": 200,
+          "ok": 200,
+          "success_rate": 1.0,
+          "throughput_rps": 17.928871427457597,
+          "count": 200,
+          "mean": 220.37299703573808,
+          "p50": 209.88162094727159,
+          "p90": 285.3206139989197,
+          "p95": 309.323662891984,
+          "p99": 331.42910012975335,
+          "max": 347.8113263845444,
+          "replicated_ratio": 1.0
+        },
+        "delayed/ASYNC": {
+          "mode": "ASYNC",
+          "requests": 200,
+          "ok": 200,
+          "success_rate": 1.0,
+          "throughput_rps": 37.36762552932121,
+          "count": 200,
+          "mean": 105.67696568090469,
+          "p50": 102.80010988935828,
+          "p90": 149.46872368454933,
+          "p95": 154.50203930959105,
+          "p99": 168.7300386838615,
+          "max": 171.33029270917177,
+          "replicated_ratio": 0.0
+        }
+      },
+      "sync_delta_ms": 111.83878185926005,
+      "async_delta_ms": 0.5246137245558202
+    }
+  },
+  "cluster": {
+    "shards": 2,
+    "docs": 1852,
+    "config": {
+      "replication_mode": "SYNC",
+      "index_type": "HNSW"
+    }
+  },
+  "finished": "2026-12-30 11:44:08",
+  "verdicts": {
+    "1": {
+      "pass": true,
+      "summary": "5/5 次选出新 Leader，选主 RTO 平均 638 ms、最大 808 ms；元数据丢失 0 条；路由表不变"
+    },
+    "2": {
+      "pass": true,
+      "summary": "故障后检索成功率 100.00%，failover 轨迹 1980 次，与故障前 Top-10 一致率 0.9926；副本晋升后写入在 14,258 ms 恢复"
+    },
+    "3": {
+      "pass": true,
+      "summary": "已追平（0.02 s）；KV last_seq 1154/1154、WAL 逐条一致；向量 last_seq 1162/1162、WAL 逐条一致；233 条已确认写入缺失 0 条"
+    },
+    "4": {
+      "pass": true,
+      "summary": "注入 100 ms 后 SYNC 平均写延迟 +111.8 ms，ASYNC +0.5 ms"
+    }
+  }
+}
