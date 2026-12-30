@@ -1,0 +1,95 @@
+# Bench-only extension of the frozen docker-compose.yml: data nodes for shard-3 and shard-4,
+# used by `run_benchmarks.py --only scalability` (1 vs 2 vs 4 shards). Nothing in the default
+# 2-shard topology changes: same images, environment variable names and internal ports as
+# shards 1-2, and the gateway discovers the extra shards from Meta-Raft registrations on its own.
+# Host ports 6005-6008 / 7005-7008 (outside the frozen table) let the data-plane benchmark reach the
+# new primaries directly, the same way it reaches shards 1-2 on 6001-6004 / 7001-7004.
+#   docker compose -f docker-compose.yml -f bench-chaos/compose/docker-compose.scale.yml up -d
+x-kv: &kv
+  image: veckv-kv-s1-p        # built by the root file for kv-s1-p
+  depends_on: [meta-1, meta-2, meta-3]
+  networks: [veckv-net]
+  cap_add: [NET_ADMIN]
+
+x-vec: &vec
+  image: veckv-vec-s1-p       # built by the root file for vec-s1-p
+  depends_on: [meta-1, meta-2, meta-3]
+  networks: [veckv-net]
+  cap_add: [NET_ADMIN]
+
+x-kv-env: &kv-env
+  GRPC_ADDR: 0.0.0.0:6000
+  HTTP_ADDR: 0.0.0.0:6100
+  META_ADDRS: meta-1:5000,meta-2:5000,meta-3:5000
+  REPLICATION_MODE: SYNC
+  DATA_DIR: /data
+
+x-vec-env: &vec-env
+  GRPC_ADDR: 0.0.0.0:7000
+  HTTP_ADDR: 0.0.0.0:7100
+  META_ADDRS: meta-1:5000,meta-2:5000,meta-3:5000
+  INDEX_TYPE: HNSW
+  REPLICATION_MODE: SYNC
+  VECTOR_DIM: "512"
+  DATA_DIR: /data
+
+services:
+  kv-s3-p:
+    <<: *kv
+    container_name: veckv-kv-s3-p
+    ports: ["6005:6000", "6105:6100"]
+    environment: {<<: *kv-env, NODE_ID: kv-s3-p, SHARD_ID: shard-3, ROLE: PRIMARY, ADVERTISE_ADDR: "kv-s3-p:6000", PEER_ADDR: "kv-s3-r:6000"}
+    volumes: [kv_s3_p_data:/data]
+  kv-s3-r:
+    <<: *kv
+    container_name: veckv-kv-s3-r
+    ports: ["6006:6000", "6106:6100"]
+    environment: {<<: *kv-env, NODE_ID: kv-s3-r, SHARD_ID: shard-3, ROLE: REPLICA, ADVERTISE_ADDR: "kv-s3-r:6000", PEER_ADDR: "kv-s3-p:6000"}
+    volumes: [kv_s3_r_data:/data]
+  kv-s4-p:
+    <<: *kv
+    container_name: veckv-kv-s4-p
+    ports: ["6007:6000", "6107:6100"]
+    environment: {<<: *kv-env, NODE_ID: kv-s4-p, SHARD_ID: shard-4, ROLE: PRIMARY, ADVERTISE_ADDR: "kv-s4-p:6000", PEER_ADDR: "kv-s4-r:6000"}
+    volumes: [kv_s4_p_data:/data]
+  kv-s4-r:
+    <<: *kv
+    container_name: veckv-kv-s4-r
+    ports: ["6008:6000", "6108:6100"]
+    environment: {<<: *kv-env, NODE_ID: kv-s4-r, SHARD_ID: shard-4, ROLE: REPLICA, ADVERTISE_ADDR: "kv-s4-r:6000", PEER_ADDR: "kv-s4-p:6000"}
+    volumes: [kv_s4_r_data:/data]
+
+  vec-s3-p:
+    <<: *vec
+    container_name: veckv-vec-s3-p
+    ports: ["7005:7000", "7105:7100"]
+    environment: {<<: *vec-env, NODE_ID: vec-s3-p, SHARD_ID: shard-3, ROLE: PRIMARY, ADVERTISE_ADDR: "vec-s3-p:7000", PEER_ADDR: "vec-s3-r:7000"}
+    volumes: [vec_s3_p_data:/data]
+  vec-s3-r:
+    <<: *vec
+    container_name: veckv-vec-s3-r
+    ports: ["7006:7000", "7106:7100"]
+    environment: {<<: *vec-env, NODE_ID: vec-s3-r, SHARD_ID: shard-3, ROLE: REPLICA, ADVERTISE_ADDR: "vec-s3-r:7000", PEER_ADDR: "vec-s3-p:7000"}
+    volumes: [vec_s3_r_data:/data]
+  vec-s4-p:
+    <<: *vec
+    container_name: veckv-vec-s4-p
+    ports: ["7007:7000", "7107:7100"]
+    environment: {<<: *vec-env, NODE_ID: vec-s4-p, SHARD_ID: shard-4, ROLE: PRIMARY, ADVERTISE_ADDR: "vec-s4-p:7000", PEER_ADDR: "vec-s4-r:7000"}
+    volumes: [vec_s4_p_data:/data]
+  vec-s4-r:
+    <<: *vec
+    container_name: veckv-vec-s4-r
+    ports: ["7008:7000", "7108:7100"]
+    environment: {<<: *vec-env, NODE_ID: vec-s4-r, SHARD_ID: shard-4, ROLE: REPLICA, ADVERTISE_ADDR: "vec-s4-r:7000", PEER_ADDR: "vec-s4-p:7000"}
+    volumes: [vec_s4_r_data:/data]
+
+volumes:
+  kv_s3_p_data:
+  kv_s3_r_data:
+  kv_s4_p_data:
+  kv_s4_r_data:
+  vec_s3_p_data:
+  vec_s3_r_data:
+  vec_s4_p_data:
+  vec_s4_r_data:
